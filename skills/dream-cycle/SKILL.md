@@ -53,8 +53,11 @@ Never apply a value you did not verify. Never invent evidence, and never put cre
 
 ## Don't save (v0.8)
 - A user "don't save" / "off the record" / "this whole conversation" directive
-  is honored: that exchange, or the whole session, is not mined for user facts
-  or session corroboration.
+  is honored: that exchange, or the one stretch (sitting) it is in, is not mined
+  for user facts or session corroboration. A long chat is never skipped whole.
+- A newer conflicting fact is staged as a `replace` proposal (old vs new, both
+  dates); `trim` proposals appear when memory is over its char limit. Both are
+  proposals only. `dream-cycle backfill` is a CLI for the user, not a tool.
 - Status reports skip counts and reasons only. The review ledger stores
   `nosave-skip` rows with hashes, never message text. Do not quote skipped
   content back to the user unless they ask.

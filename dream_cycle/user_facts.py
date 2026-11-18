@@ -8,6 +8,8 @@ Categories:
   EVENT    — dated trip / show / interview (→ MEMORY.md as STATUS: with expiry)
   PREFERENCE — durable preference (→ USER.md)
   STATUS   — job / location / job-search change (→ USER.md)
+  MEASURE  — a first-person measurement, e.g. weight (→ USER.md). Opt-in: add
+             "MEASURE" to user_facts.categories; health data is never staged by default.
 
 Assertion gate: first-person, explicit ``X is my/our …``, or ``X is a <role>``
 when X is a capitalized proper name. Bare name mentions, questions
@@ -26,7 +28,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from .markers import is_superseded_line, line_tier
 from .sessions import _snippet, is_compaction_message
 
-CATEGORIES = ("PERSON", "EVENT", "PREFERENCE", "STATUS")
+CATEGORIES = ("PERSON", "EVENT", "PREFERENCE", "STATUS", "MEASURE")
 
 # System / injected user-role wrappers that are not the human speaking.
 _SKIP_PREFIX = re.compile(
@@ -402,8 +404,13 @@ _PREF = re.compile(
 )
 
 _STATUS_LIVE = re.compile(
-    r"(?i)\bI\s+(?:live\s+in|moved\s+to|work\s+at|work\s+for|joined)\s+"
+    r"(?i)\bI\s+(live\s+in|moved\s+to|work\s+at|work\s+for|joined)\s+"
     r"(.{2,60}?)(?:\.|$)"
+)
+_WEIGHT = re.compile(
+    r"(?i)\b(?:I\s+weigh(?:ed)?|my\s+(?:current\s+)?weight\s+(?:is|was)|"
+    r"I(?:'m|\s+am)\s+(?:now\s+|currently\s+|down\s+to\s+|up\s+to\s+)+)\s*"
+    r"(\d{2,3}(?:\.\d)?)\s*(lbs?|pounds|kg|kilos?)\b"
 )
 _EMPLOYED = re.compile(r"(?i)\bI(?:'m|\s+am)\s+(?:gainfully\s+)?employed\b")
 _JOB_SEARCHING = re.compile(
@@ -436,9 +443,22 @@ class UserFact:
     quote: str = ""
     precision: Optional[str] = None  # "explicit" | "relative" (EVENT)
     sort_ts: float = 0.0
+    slot: str = ""  # v0.8.10: what this fact is about (a newer value for the same slot supersedes)
+    value: str = ""  # v0.8.10: the slot's value (role, date, status text, weight)
+
+    @property
+    def asserted_at(self) -> str:
+        """ISO local time of the message the user said it in ('' when unknown)."""
+        if self.sort_ts and self.sort_ts > 0:
+            return datetime.fromtimestamp(self.sort_ts).isoformat(timespec="seconds")
+        return ""
+
+    @property
+    def asserted_day(self) -> str:
+        return self.asserted_at[:10]
 
     def evidence_row(self) -> Dict[str, Any]:
-        return {
+        row = {
             "session_id": self.session_id,
             "message_id": self.message_id,
             "line_sha256": self.line_sha256,
@@ -447,6 +467,41 @@ class UserFact:
             "value": self.summary,
             "category": self.category,
         }
+        if self.sort_ts:
+            row["ts"] = self.asserted_at  # every fact keeps its message time (v0.8.10)
+        return row
+
+
+_EVENT_SUMMARY = re.compile(r"^(?P<what>.+?) on (?P<day>\d{4}-\d{2}-\d{2})$")
+
+
+def slot_and_value(category: str, key: str, summary: str) -> Tuple[str, str]:
+    """(slot, value) for a fact. Same slot + different value = a conflict to supersede."""
+    cat = (category or "").upper()
+    if cat == "PERSON":
+        m = re.match(r"^person:(.+?):(.+)$", key or "")
+        if m:
+            return f"person:{m.group(1)}", m.group(2)
+        m = re.match(r"^(.+?) \((.+)\)$", summary or "")
+        if m:
+            return f"person:{m.group(1).lower()}", m.group(2).lower()
+    elif cat == "EVENT":
+        m = _EVENT_SUMMARY.match(summary or "")
+        if m:
+            return f"event:{m.group('what').lower().strip()}", m.group("day")
+    elif cat == "STATUS":
+        if (key or "").startswith("status:job-search"):
+            return "status:job-search", summary
+        m = re.match(r"^status:(location|employer):", key or "")
+        if m:
+            return f"status:{m.group(1)}", summary
+    elif cat == "MEASURE":
+        m = re.match(r"^measure:([a-z]+):", key or "")
+        if m:
+            return f"measure:{m.group(1)}", summary
+    elif cat == "PREFERENCE":
+        return f"pref:{(summary or '').lower()[:48]}", (summary or "").lower()
+    return "", summary or ""
 
 
 def _msg_date(ts: Any) -> date:
@@ -583,7 +638,14 @@ def _trip_when_and_expiry(body: str, ref: date) -> Optional[Tuple[date, date, st
 
 def extract_from_text(content: str, *, ref_date: date, session_id: Optional[str] = None,
                       message_id: Optional[int] = None, timestamp: Any = None) -> List[UserFact]:
-    """Extract user facts from a single user message body."""
+    """Extract user facts from a single user message body.
+
+    Only what the user typed counts (v0.8.10): a pasted page or an
+    ``--- Attached Context ---`` block is someone else's text, not an assertion.
+    """
+    from .nosave import typed_text
+    raw = content
+    content = typed_text(content)
     if _is_skippable_user_text(content):
         return []
     # Strip a leading "Do not save…" directive; keep the rest for assertion mining.
@@ -594,12 +656,13 @@ def extract_from_text(content: str, *, ref_date: date, session_id: Optional[str]
         return []
     out: List[UserFact] = []
     ref = _msg_date(timestamp) if timestamp is not None else ref_date
-    sha = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
+    sha = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
     snip = _snippet(body)
     ts = _ts_to_float(timestamp)
 
     def _add(fact: UserFact) -> None:
         fact.sort_ts = ts
+        fact.slot, fact.value = slot_and_value(fact.category, fact.key, fact.summary)
         out.append(fact)
 
     # PERSON
@@ -788,11 +851,13 @@ def extract_from_text(content: str, *, ref_date: date, session_id: Optional[str]
     if not _QUESTION_LEAD.search(body):
         m = _STATUS_LIVE.search(body)
         if m:
-            val = re.sub(r"\s+", " ", m.group(1)).strip(" .,;:")
+            val = re.sub(r"\s+", " ", m.group(2)).strip(" .,;:")
             if 2 <= len(val) <= 60:
-                key = f"status:{val.lower()[:48]}"
+                kind = "location" if re.match(r"(?i)(?:live|moved)", m.group(1)) else "employer"
+                key = f"status:{kind}:{val.lower()[:48]}"
                 _add(UserFact(
-                    category="STATUS", key=key, summary=val, proposed_line=f"- STATUS: {val}",
+                    category="STATUS", key=key, summary=val,
+                    proposed_line=f"- STATUS: {'lives in' if kind == 'location' else 'works at'} {val}",
                     target="USER.md", confidence=0.75, session_id=session_id, message_id=message_id,
                     line_sha256=sha, snippet=snip, quote=m.group(0)[:120],
                 ))
@@ -826,6 +891,20 @@ def extract_from_text(content: str, *, ref_date: date, session_id: Optional[str]
         elif employed and not searching:
             # bare "I'm employed" without a search assertion is too thin to stage
             pass
+
+    # MEASURE — first-person weight (opt-in category; see module docstring)
+    if not _QUESTION_LEAD.search(body):
+        wm = _WEIGHT.search(body)
+        if wm:
+            unit = "kg" if wm.group(2).lower().startswith("k") else "lb"
+            num = wm.group(1).rstrip("0").rstrip(".") if "." in wm.group(1) else wm.group(1)
+            val = f"{num} {unit}"
+            _add(UserFact(
+                category="MEASURE", key=f"measure:weight:{val}", summary=f"weight {val}",
+                proposed_line=f"- MEASURE: weight {val}", target="USER.md", confidence=0.8,
+                session_id=session_id, message_id=message_id, line_sha256=sha, snippet=snip,
+                quote=wm.group(0)[:120],
+            ))
 
     # Do not stage events whose revisit date is already in the past
     # relative to the dream day (ref_date), not the source-message date.
@@ -1080,9 +1159,15 @@ def fetch_user_messages(hermes_home: Path, *, lookback_days: int = 30,
         except Exception:
             pass
     out = []
+    seen_rows: set = set()
     for mid, sid, content, ts in rows:
         if not content or _is_skippable_user_text(content):
             continue
+        # state.db can hold the same user turn twice (resume / compaction replays); read it once.
+        dup_key = (sid, round(float(ts or 0), 3), hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest())
+        if dup_key in seen_rows:
+            continue
+        seen_rows.add(dup_key)
         out.append({
             "message_id": mid,
             "session_id": sid,

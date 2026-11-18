@@ -684,3 +684,8 @@
 .oneiros-card[data-state="refused"] .oneiros-status { color: #f6d48a; }
 .oneiros-refused { margin: 0.25rem 0; }
 .oneiros-apply-night { opacity: 0.75; margin-right: 0.5rem; }
+
+/* v0.8.10: supersede / trim blocks */
+.oneiros-supersede { margin: 0.4rem 0; padding: 0.4rem 0.6rem; border-left: 3px solid var(--oneiros-accent, #7c6cf0); font-size: 0.85em; }
+.oneiros-supersede .oneiros-old { text-decoration: line-through; opacity: 0.7; margin: 0.15rem 0; }
+.oneiros-supersede .oneiros-new { margin: 0.15rem 0; }

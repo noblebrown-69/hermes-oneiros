@@ -60,10 +60,52 @@ def _setup_cli(parser) -> None:
     r = sub.add_parser("rollback", help="Restore memory from an apply's pre-apply snapshot")
     r.add_argument("--receipt"); r.add_argument("--last", action="store_true"); r.add_argument("--force", action="store_true")
     r.add_argument("--actor", default="cli")
+    b = sub.add_parser("backfill", help="Retroactively read old chats (oldest first, niced, resumable); stages proposals only")
+    b.add_argument("--since", help="first day to read, YYYY-MM-DD (required to start; omit to resume)")
+    b.add_argument("--until", help="last day to read (default today)")
+    b.add_argument("--max-chunks", type=int, help="stop after N day-chunks (resume later)")
+    b.add_argument("--dry-run", action="store_true", help="walk and plan; write no state and stage nothing")
+    b.add_argument("--restart", action="store_true", help="forget saved progress and start again")
+    b.add_argument("--status", action="store_true", help="show saved progress and exit")
+    b.add_argument("--wait-idle", type=int, default=0, metavar="MINUTES",
+                   help="if paused (quiet window or oda-llama busy), re-check every minute for up to MINUTES")
+    b.add_argument("--samples", type=int, default=6, help="how many staged proposals to print")
     sub.add_parser("receipts", help="List apply receipts")
     sub.add_parser("review-status", help="Live pending-review counts and dashboard link (no send)")
     sub.add_parser("snooze", help="Snooze proactive review reminders for this profile")
     sub.add_parser("remind", help="Emit one overdue reminder for cron stdout, or nothing")
+
+
+def _cli_backfill(args) -> None:
+    import time
+    from datetime import date as _date
+    from dream_cycle.backfill import run_backfill, status_report
+    from plugin_tools import _cfg, _home
+    home = _home()
+    if getattr(args, "status", False):
+        print(json.dumps(status_report(home), indent=2))
+        return
+    try:
+        since = _date.fromisoformat(args.since) if args.since else None
+        until = _date.fromisoformat(args.until) if args.until else None
+    except ValueError:
+        print(json.dumps({"ok": False, "error": "--since/--until must be YYYY-MM-DD"}))
+        return
+    deadline = time.time() + 60 * int(getattr(args, "wait_idle", 0) or 0)
+    while True:
+        rep = run_backfill(home, since=since, until=until, config=_cfg(), max_chunks=args.max_chunks,
+                           dry_run=args.dry_run, restart=args.restart)
+        args.restart = False  # only the first pass restarts
+        if rep.get("status") != "paused" or "max-chunks" in (rep.get("paused_because") or "") or time.time() >= deadline:
+            break
+        time.sleep(60)
+    st = rep.get("stage") or {}
+    samples = []
+    for d in (st.pop("samples", None) or [])[: max(0, int(args.samples))]:
+        samples.append({k: d.get(k) for k in ("proposal_id", "action", "category", "proposed_line", "file", "note",
+                                              "asserted_at", "replaces", "trim") if d.get(k) is not None})
+    rep["samples"] = samples
+    print(json.dumps(rep, indent=2, ensure_ascii=False))
 
 
 def _cli_handler(args) -> None:
@@ -75,6 +117,8 @@ def _cli_handler(args) -> None:
                                      actor=args.actor, date=args.date, dry_run=args.dry_run, accepted=args.accepted,
                                      retire=args.retire, all_lines=args.all_lines,
                                      all_nights=getattr(args, "all_nights", False)))
+    elif cmd == "backfill":
+        _cli_backfill(args)
     elif cmd == "rollback":
         print(tool_dream_cycle_rollback(receipt_id=args.receipt, last=args.last, force=args.force, actor=args.actor))
     elif cmd == "receipts":

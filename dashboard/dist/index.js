@@ -1,4 +1,4 @@
-/* Oneiros Dream Cycle dashboard — plain IIFE, React from SDK. v0.8.9 */
+/* Oneiros Dream Cycle dashboard — plain IIFE, React from SDK. v0.8.10 */
 (function () {
   "use strict";
   var SDK = window.__HERMES_PLUGIN_SDK__;
@@ -530,12 +530,29 @@
                       ? el("p", { className: "oneiros-warn oneiros-refused" }, "Refused: " + p.blocked_reason)
                       : null,
                     p.note ? el("p", { className: "oneiros-note oneiros-muted" }, p.note) : null,
+                    (p.action === "replace" && p.replaces)
+                      ? el("div", { className: "oneiros-supersede", "data-action": "replace" },
+                          el("p", { className: "oneiros-old oneiros-mono" },
+                            "was (" + (p.replaces.old_as_of || "undated") + "): ", String(p.replaces.line || "").trim()),
+                          el("p", { className: "oneiros-new oneiros-mono" },
+                            "now (said " + String(p.asserted_at || "").slice(0, 10) + "): ", String(p.proposed_line || "").trim()))
+                      : null,
+                    (p.action === "trim" && p.trim)
+                      ? el("div", { className: "oneiros-supersede", "data-action": "trim" },
+                          el("p", { className: "oneiros-muted" },
+                            "Removes " + (p.trim.lines || []).length + " line(s), " + p.trim.chars_saved + " chars (file " +
+                            p.trim.size + "/" + p.trim.limit + "):"),
+                          (p.trim.lines || []).slice(0, 6).map(function (w, i) {
+                            return el("p", { key: i, className: "oneiros-old oneiros-mono" }, String(w.line || "").slice(0, 120) || "(blank)");
+                          }))
+                      : null,
                     (p.session_evidence && p.session_evidence.length)
                       ? el("blockquote", { className: "oneiros-quote" },
                           el("span", { className: "oneiros-mono" },
                             "from a dream of session ",
                             String((p.session_evidence[0].session_id || "").slice(0, 12)),
                             "…"),
+                          p.session_evidence[0].ts ? el("span", { className: "oneiros-muted" }, " · " + p.session_evidence[0].ts) : null,
                           el("p", null, p.session_evidence[0].snippet || ""))
                       : null,
                     decided && !showActs

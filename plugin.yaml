@@ -1,5 +1,5 @@
 name: dream-cycle
-version: 0.8.9
+version: 0.8.10
 description: >
   Oneiros Dream Cycle — Your agent sleeps on it.
   While Hermes sleeps, Oneiros sifts the day and lets the stale memories fade
@@ -7,7 +7,7 @@ description: >
   stack facts against MEMORY.md, and learn about the person from role=user
   assertions (PERSON/EVENT/PREFERENCE/STATUS → USER.md or MEMORY.md STATUS:).
   Honors "don't save" / off-the-record directives in role=user messages
-  (exchange or whole-session skip; status and ledger record hashes only).
+  (exchange or one-sitting skip, never a whole long chat; status and ledger record hashes only).
   Stage morning proposals, gated apply with snapshot, SUPERSEDED/append receipt
   and rollback. No model calls in the core library. Footer: DREAM AT NIGHT · WAKE TO PROPOSALS · KEEP WHAT'S TRUE ·
   A RECEIPT FOR EVERY CHANGE. Distinct from the community plugin hermes-dreaming.
