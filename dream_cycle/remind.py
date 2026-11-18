@@ -20,7 +20,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from .config import default_config, validate_config
 from .paths import data_root, lock_exclusive, unlock
-from .review import latest_decisions_across
+from .review import effective_across
 
 STATE_NAME = "review-reminder.json"
 # A human has already looked. Reverted and missing rows are still pending.
@@ -188,7 +188,7 @@ def review_snapshot(home: Path, config: Optional[Dict[str, Any]] = None,
     now = _now(now)
     home = Path(home)
     root = data_root(home) / cfg.get("stage_subdir", "dream-proposals")
-    decisions = latest_decisions_across(root) if root.is_dir() else {}
+    decisions = effective_across(root) if root.is_dir() else {}
     first_day: Dict[str, str] = {}
     if root.is_dir():
         for stage in sorted(p for p in root.iterdir() if p.is_dir()):
@@ -207,6 +207,7 @@ def review_snapshot(home: Path, config: Optional[Dict[str, Any]] = None,
             continue
         row = {"proposal_id": pid, "day": day, "age_days": age, "decision": decision}
         if decision == "accept":
+            row["blocked_reason"] = (decisions.get(pid) or {}).get("blocked_reason")
             awaiting.append(row)
         elif decision == "defer":
             deferred += 1
@@ -227,6 +228,13 @@ def review_snapshot(home: Path, config: Optional[Dict[str, Any]] = None,
         link_day = max(first_day.values())
     url = build_review_url(rr.get("dashboard_base_url") or "", profile_name(home), link_day)
     oldest_age = overdue[0]["age_days"] if overdue else (pending[0]["age_days"] if pending else None)
+    # The headline count is the count on the night the link opens, so number
+    # and page agree. Everything else is reported as "other nights".
+    link_pending = [r for r in pending if r["day"] == link_day]
+    link_overdue = [r for r in overdue if r["day"] == link_day]
+    other_pending = [r for r in pending if r["day"] != link_day]
+    other_overdue = [r for r in overdue if r["day"] != link_day]
+    blocked = [r for r in awaiting if r.get("blocked_reason")]
     return {
         "profile": profile_name(home),
         "pending_review": len(pending),
@@ -237,6 +245,12 @@ def review_snapshot(home: Path, config: Optional[Dict[str, Any]] = None,
         "oldest_overdue_age_days": overdue[0]["age_days"] if overdue else None,
         "oldest_pending_age_days": oldest_age if pending else None,
         "accepted_awaiting_apply": len(awaiting),
+        "accepted_blocked": len(blocked),
+        "link_pending_count": len(link_pending),
+        "link_overdue_count": len(link_overdue),
+        "other_nights_pending": len(other_pending),
+        "other_nights_overdue": len(other_overdue),
+        "other_nights": sorted({r["day"] for r in other_overdue}),
         "deferred": deferred,
         "link_day": link_day,
         "dashboard_url": url,
@@ -271,11 +285,19 @@ def _claim_fresh(state: Dict[str, Any], now: datetime) -> bool:
 
 
 def format_reminder(snap: Dict[str, Any]) -> str:
-    n = int(snap["overdue_count"])
+    """Reminder text. The count is for the night the link opens (v0.8.9)."""
+    n = int(snap.get("link_overdue_count", snap["overdue_count"]))
     age = snap.get("oldest_overdue_age_days")
+    other = int(snap.get("other_nights_overdue") or 0)
     noun = "dream" if n == 1 else "dreams"
     verb = "has" if n == 1 else "have"
-    lines = [f"Oneiros: {n} {noun} {verb} been waiting {age} days for a review."]
+    day = snap.get("link_day")
+    where = f" from {day}" if other and day else ""
+    lines = [f"Oneiros: {n} {noun}{where} {verb} been waiting {age} days for a review."]
+    if other:
+        nights = ", ".join(snap.get("other_nights") or [])
+        lines.append(f"{other} more {'is' if other == 1 else 'are'} waiting on other nights"
+                     + (f" ({nights})." if nights else "."))
     if snap.get("dashboard_url"):
         lines.append(str(snap["dashboard_url"]))
     lines.append("Snooze for a week with /dream-cycle snooze")

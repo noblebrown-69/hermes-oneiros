@@ -1,4 +1,4 @@
-/* Oneiros Dream Cycle dashboard — plain IIFE, React from SDK. v0.8.8 */
+/* Oneiros Dream Cycle dashboard — plain IIFE, React from SDK. v0.8.9 */
 (function () {
   "use strict";
   var SDK = window.__HERMES_PLUGIN_SDK__;
@@ -46,7 +46,8 @@
     reject: "Rejected",
     defer: "Deferred",
     "rolled-back": "Rolled back",
-    reverted: "Reverted"
+    reverted: "Reverted",
+    refused: "Refused"
   };
   var STATE_FEEL = {
     pending: "Still dreaming",
@@ -55,7 +56,8 @@
     reject: "Set aside",
     defer: "Left for another night",
     "rolled-back": "Unwound to the snapshot",
-    reverted: "Back in the night"
+    reverted: "Back in the night",
+    refused: "Accepted, but the last apply was refused"
   };
   var GLYPH = {
     pending: "○",
@@ -64,12 +66,14 @@
     reject: "✕",
     defer: "◌",
     "rolled-back": "↩",
-    reverted: "○"
+    reverted: "○",
+    refused: "!"
   };
 
   function stateKey(p) {
     var d = p && p.last_decision;
     if (!d) return "pending";
+    if (d === "accept" && p.blocked_reason) return "refused";
     return d;
   }
 
@@ -296,14 +300,29 @@
       });
     }
 
-    function previewApplyAccepted() {
-      post("/apply", { accepted: true, dry_run: true }, null).then(function (r) {
-        setApplyPreview(r);
+    function applyBody(scope, dry) {
+      var body = { accepted: true, dry_run: !!dry };
+      var pg = pageParams();
+      if (pg.profile) body.profile = pg.profile;
+      if (scope && scope.ids && scope.ids.length) {
+        body.proposal_ids = scope.ids;
+        if (scope.day) body.day = scope.day;
+      } else {
+        // Every night with an accepted, unapplied row, not only the newest.
+        body.all_nights = true;
+      }
+      return body;
+    }
+
+    function previewApplyAccepted(scope) {
+      post("/apply", applyBody(scope, true), null).then(function (r) {
+        setApplyPreview(Object.assign({}, r, { scope: scope || null }));
       });
     }
 
     function confirmApply() {
-      post("/apply", { accepted: true, dry_run: false }, null).then(function (r) {
+      var scope = applyPreview && applyPreview.scope;
+      post("/apply", applyBody(scope, false), null).then(function (r) {
         var results = (r && r.results) || [];
         var wrote = results.filter(function (x) { return x && x.ok; }).length;
         if (!wrote) {
@@ -444,9 +463,9 @@
               size: "sm",
               variant: "outline",
               disabled: !gates.can_apply || !!busy,
-              onClick: previewApplyAccepted,
+              onClick: function () { previewApplyAccepted(); },
               title: gates.can_apply
-                ? "Separate step. Dry-run, then apply today's accepts. Evidence is optional."
+                ? "Separate step. Dry-run, then apply every accepted dream that is still waiting, on any night. Evidence is optional."
                 : (gates.block_reasons || []).join("; "),
             }, "Apply accepted…"))),
 
@@ -493,7 +512,9 @@
                         el("p", { className: "oneiros-metaphor" }, STATE_FEEL[key] || "")),
                       el("span", { className: "oneiros-status" },
                         el("span", { className: "oneiros-glyph", "aria-hidden": "true" }, GLYPH[key] || "○"),
-                        STATE_LABEL[key] || String(p.last_decision || "Pending"))),
+                        key === "refused"
+                          ? "Refused (" + String(p.blocked_reason).slice(0, 80) + ")"
+                          : (STATE_LABEL[key] || String(p.last_decision || "Pending")))),
                     el("div", { className: "oneiros-values" },
                       (p.values || []).map(function (v) {
                         var on = String(v) === String(keepShown);
@@ -505,6 +526,9 @@
                     el("p", { className: "oneiros-where oneiros-mono" },
                       (p.file || "").split("/").slice(-2).join("/"),
                       ":", (p.line_nos || []).join(",")),
+                    p.blocked_reason
+                      ? el("p", { className: "oneiros-warn oneiros-refused" }, "Refused: " + p.blocked_reason)
+                      : null,
                     p.note ? el("p", { className: "oneiros-note oneiros-muted" }, p.note) : null,
                     (p.session_evidence && p.session_evidence.length)
                       ? el("blockquote", { className: "oneiros-quote" },
@@ -524,6 +548,17 @@
                               : ((p.last_decision === "accept" || p.last_decision === "applied")
                                 ? " · no evidence — acceptance stands"
                                 : " · no evidence")),
+                          p.blocked_reason
+                            ? el(Button, {
+                                className: "oneiros-btn oneiros-btn-quiet oneiros-retry",
+                                size: "sm", variant: "outline",
+                                disabled: !gates.can_apply || !!busy,
+                                onClick: function () {
+                                  previewApplyAccepted({ ids: [p.proposal_id], day: p.decision_day });
+                                },
+                                title: "Dry-run this proposal again against the file as it is now.",
+                              }, "Retry apply")
+                            : null,
                           el("button", {
                             type: "button",
                             className: "oneiros-link",
@@ -703,7 +738,7 @@
                     results.length
                       ? (ready.length + " ready" + (blocked ? " · " + blocked + " blocked" : "")
                         + ". Nothing is written until you confirm.")
-                      : "No accepted proposals to apply today."),
+                      : "No accepted proposals are waiting on any night."),
                   el("p", { className: "oneiros-hint" },
                     "Evidence is optional. Stale or conflicting lines are refused."))),
               el("div", {
@@ -713,7 +748,7 @@
                 "aria-label": "Dry-run preview",
               },
                 !results.length
-                  ? el("p", { className: "oneiros-muted" }, "Nothing is staged for this night.")
+                  ? el("p", { className: "oneiros-muted" }, "Nothing is staged. Accept a dream first; accepts on any night show here.")
                   : results.map(function (r) {
                       var n = (r.changes || []).length;
                       var file = (r.file || "").split("/").pop();
@@ -723,6 +758,7 @@
                       },
                         el("summary", null,
                           el("span", { className: "oneiros-mono oneiros-apply-id" }, r.proposal_id),
+                          r.day ? el("span", { className: "oneiros-apply-night oneiros-mono" }, r.day) : null,
                           file ? el("span", { className: "oneiros-apply-file" }, file) : null,
                           el("span", { className: r.ok ? "oneiros-apply-ready" : "oneiros-diff-refused" },
                             r.ok ? "Ready" : "Blocked"),

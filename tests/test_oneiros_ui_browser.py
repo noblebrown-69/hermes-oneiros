@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 from pathlib import Path
@@ -16,7 +17,7 @@ from test_blank_evidence_apply import _cfg, _plant
 from test_dashboard_api import _load_api
 
 ROOT = Path(__file__).resolve().parents[1]
-ART = Path("/opt/cursor/artifacts")
+ART = Path(os.environ.get("ONEIROS_TEST_ARTIFACTS", "/opt/cursor/artifacts"))
 pytest.importorskip("playwright")
 
 
@@ -449,6 +450,102 @@ def test_deep_link_selects_profile_and_day_in_the_page(tmp_path, monkeypatch):
         state = json.loads((home / "plugin-data/dream-cycle/review-reminder.json").read_text())
         assert state.get("snooze_until")
         assert (home / "memories" / "MEMORY.md").read_text() == "scratch\n"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def test_apply_dialog_lists_older_nights_and_refused_rows_offer_retry(tmp_path, monkeypatch):
+    """The newest night is empty; accepts live on older nights. The dialog still
+    lists them, with the night, Apply now is enabled, and a refused row shows
+    its reason with a Retry action."""
+    from playwright.sync_api import sync_playwright
+    from dream_cycle.apply import sha256
+
+    root = tmp_path / "hermes"
+    home = root / "profiles" / "fleetbot"
+    (home / "memories").mkdir(parents=True)
+    user = home / "memories" / "USER.md"
+    user.write_text("# notes\n")
+    data = home / "plugin-data" / "dream-cycle"
+    data.mkdir(parents=True)
+    (data / "config.yaml").write_text("apply_enabled: true\n")
+
+    def prop(pid, fact):
+        return {"proposal_id": pid, "label": "person", "values": [fact], "file": str(user), "line_nos": [],
+                "kind": "user_fact", "category": "PERSON", "action": "append", "proposed_line": f"- {fact}",
+                "file_sha256": sha256(user.read_text()), "lines": {}}
+
+    def ledger(*rows):
+        return "".join(json.dumps(r) + "\n" for r in rows)
+
+    acc = lambda pid, fact: {"proposal_id": pid, "decision": "accept", "actor": "dashboard:t", "keep": fact,
+                             "evidence": "", "note": "", "ts": "2026-11-18T08:00:00-07:00"}
+    for day, props, rows in (
+        ("2026-11-09", [prop("aaaa00000001", "example fact one")], [acc("aaaa00000001", "example fact one")]),
+        ("2026-11-10", [prop("aaaa00000002", "example fact two")],
+         [acc("aaaa00000002", "example fact two"),
+          {"proposal_id": "aaaa00000002", "decision": "apply-refused", "actor": "dashboard:t",
+           "evidence": "stale proposal: example", "reason": "stale proposal: example",
+           "ts": "2026-11-18T08:01:00-07:00"}]),
+        ("2026-11-18", [], []),
+    ):
+        stage = data / "dream-proposals" / day
+        stage.mkdir(parents=True)
+        (stage / "summary.json").write_text(json.dumps({"proposals": props}))
+        (stage / "review.jsonl").write_text(ledger(*rows))
+
+    mod, _client = _load_api(monkeypatch, home)
+    app = FastAPI()
+    app.include_router(mod.router, prefix="/api/plugins/dream-cycle")
+    app.mount("/dashboard", StaticFiles(directory=str(ROOT / "dashboard")), name="retry-dash")
+    app.mount("/tests", StaticFiles(directory=str(ROOT / "tests")), name="retry-tests")
+
+    @app.get("/")
+    def index():
+        return FileResponse(ROOT / "tests" / "oneiros_harness.html")
+
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        threading.Event().wait(0.05)
+    else:
+        raise RuntimeError("preview server did not start")
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(channel="chrome", headless=True,
+                                        args=["--no-sandbox", "--disable-dev-shm-usage"])
+            page = browser.new_page(viewport={"width": 1280, "height": 900})
+            errors: list[str] = []
+            page.on("pageerror", lambda err: errors.append(str(err)))
+            page.goto(f"http://127.0.0.1:{port}/?profile=fleetbot&day=2026-11-10", wait_until="domcontentloaded")
+            page.wait_for_selector("article.oneiros-card", timeout=15000)
+            card = page.locator('article[data-proposal-id="aaaa00000002"]')
+            assert card.get_attribute("data-state") == "refused"
+            assert "Refused: stale proposal: example" in card.inner_text()
+
+            page.get_by_role("button", name="Apply accepted…").click()
+            page.wait_for_selector("[role=dialog]")
+            dialog = page.locator("[role=dialog]")
+            text = dialog.inner_text()
+            assert "2026-11-09" in text and "2026-11-10" in text
+            assert "No accepted proposals" not in text
+            assert dialog.get_by_role("button", name="Apply now").is_enabled()
+            _shot(page, "oneiros-apply-all-nights.png")
+            dialog.get_by_role("button", name="Cancel").click()
+            page.wait_for_selector("[role=dialog]", state="detached")
+
+            card.get_by_role("button", name="Retry apply").click()
+            page.wait_for_selector("[role=dialog]")
+            text = page.locator("[role=dialog]").inner_text()
+            assert "aaaa00000002" in text and "aaaa00000001" not in text
+            assert user.read_text() == "# notes\n"  # a dry-run only
+            assert not errors, errors
+            browser.close()
     finally:
         server.should_exit = True
         thread.join(timeout=5)

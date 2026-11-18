@@ -2,12 +2,12 @@
 #
 # This file used to look like a catalog entry (name dream-cycle, version
 # 0.2.0). Those fields are gone so it cannot be mistaken for the official
-# 0.8.8 entry. Do not submit this file. Do not treat it as an install source.
+# 0.8.9 entry. Do not submit this file. Do not treat it as an install source.
 #
 # The official submitted entry is plugin-catalog/oneiros.yaml in
 # NousResearch/hermes-agent:
 #   name: oneiros
-#   version: 0.8.8
+#   version: 0.8.9
 #
 # This repository publishes the Dream Cycle plugin only (plugin id
 # dream-cycle).
@@ -18,4 +18,4 @@ official_catalog_entry:
   repository: NousResearch/hermes-agent
   path: plugin-catalog/oneiros.yaml
   name: oneiros
-  version: "0.8.8"
+  version: "0.8.9"

@@ -36,7 +36,7 @@ Call `dream_cycle_review_status`. Answer only from that JSON.
 
 ## Apply (v0.3, gated by `apply_enabled`)
 1. Confirm which value is current. A cited source is welcome; it is not required when the proposal already has an explicit accept.
-2. `dream_cycle_apply` with `proposal_id`, `keep`, `actor`, and `evidence` when you have a source (`dry_run: true` first). Blank evidence applies only after an accept whose `keep` matches. `accepted: true` applies today's accept rows, including ones stored with empty evidence.
+2. `dream_cycle_apply` with `proposal_id`, `keep`, `actor`, and `evidence` when you have a source (`dry_run: true` first). Blank evidence applies only after an accept whose `keep` matches. `accepted: true` applies the accept rows of one night (`date`, default the newest), including ones stored with empty evidence. Add `all_nights: true` to cover every night that still has an accepted, unapplied row. A refused apply keeps the accept; retry once the reason is fixed.
 3. Same call without `dry_run`. Report the receipt id and `sha_before` → `sha_after`.
 4. Undo: `dream_cycle_rollback` with `last: true` (or `hermes dream-cycle rollback --last`).
 Never apply a value you did not verify. Never invent evidence, and never put credentials in evidence; the secret scan refuses.

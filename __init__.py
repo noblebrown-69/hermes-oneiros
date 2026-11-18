@@ -56,6 +56,7 @@ def _setup_cli(parser) -> None:
     a.add_argument("--retire", action="append", help="stale value to retire (repeatable; needed for 3+ values)")
     a.add_argument("--all-lines", action="store_true", help="edit every live line with the retired value (default: proposal lines only)")
     a.add_argument("--accepted", action="store_true", help="apply every review.jsonl accept row with keep")
+    a.add_argument("--all-nights", action="store_true", help="with --accepted: every night that still has an accepted, unapplied row")
     r = sub.add_parser("rollback", help="Restore memory from an apply's pre-apply snapshot")
     r.add_argument("--receipt"); r.add_argument("--last", action="store_true"); r.add_argument("--force", action="store_true")
     r.add_argument("--actor", default="cli")
@@ -72,7 +73,8 @@ def _cli_handler(args) -> None:
     elif cmd == "apply":
         print(tool_dream_cycle_apply(proposal_id=args.proposal_id, keep=args.keep, evidence=args.evidence,
                                      actor=args.actor, date=args.date, dry_run=args.dry_run, accepted=args.accepted,
-                                     retire=args.retire, all_lines=args.all_lines))
+                                     retire=args.retire, all_lines=args.all_lines,
+                                     all_nights=getattr(args, "all_nights", False)))
     elif cmd == "rollback":
         print(tool_dream_cycle_rollback(receipt_id=args.receipt, last=args.last, force=args.force, actor=args.actor))
     elif cmd == "receipts":

@@ -85,7 +85,7 @@ def test_manifest_lists_registered_tools_and_prompt(monkeypatch):
     assert manifest["provides_hooks"] == ["pre_llm_call", "on_session_open"]
     assert set(manifest["provides_hooks"]) == set(ctx.hooks)
     assert manifest.get("python_dependencies") in ([], None)
-    assert manifest["version"] == "0.8.8"
+    assert manifest["version"] == "0.8.9"
     prompt = ctx.prompts["dream-cycle.review"]
     assert "dream_cycle_review_status" in prompt
     assert "dream_cycle_snooze" in prompt
@@ -149,7 +149,9 @@ def test_pre_llm_call_only_private_owner_turns(home, monkeypatch):
     from dream_cycle.config import load_config
     from dream_cycle.remind import snooze
     cfg = load_config(home / "plugin-data" / "dream-cycle" / "config.yaml")
-    snooze(home, cfg, NOW)
+    # Snooze from the real clock: the hook reads the real clock, and a fixed
+    # NOW would let the snooze expire as the calendar moves on.
+    snooze(home, cfg, datetime.now(timezone.utc))
     assert hook(platform="api_server", chat_type="") is None
     live = review_snapshot(home, cfg, NOW)
     assert live["pending_review"] == 1 and live["overdue_count"] == 1

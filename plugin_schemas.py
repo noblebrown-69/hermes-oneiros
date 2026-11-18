@@ -28,7 +28,9 @@ DREAM_CYCLE_APPLY = {
                    "description": "stale value(s) to retire; required when the proposal has 3+ values"},
         "all_lines": {"type": "boolean", "description": "edit every live line with the retired value, not only the proposal's lines (default false)"},
         "dry_run": {"type": "boolean"}, "accepted": {"type": "boolean",
-                    "description": "apply all review.jsonl accept rows that carry keep"}},
+                    "description": "apply all review.jsonl accept rows that carry keep (one night: date, default latest)"},
+        "all_nights": {"type": "boolean",
+                       "description": "with accepted: every night that still has an accepted, unapplied row, not only one"}},
         "additionalProperties": False},
 }
 DREAM_CYCLE_ROLLBACK = {
