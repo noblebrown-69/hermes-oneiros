@@ -11,14 +11,14 @@ if __package__:
     from . import plugin_schemas as schemas
     from .plugin_tools import (tool_dream_cycle_propose, tool_dream_cycle_status, tool_dream_cycle_apply,
                                tool_dream_cycle_rollback, tool_dream_cycle_receipts,
-                               tool_dream_cycle_review_status, tool_dream_cycle_snooze)
+                               tool_dream_cycle_review_status, tool_dream_cycle_snooze, _cfg, _home)
 else:
     if str(_PLUGIN_DIR) not in sys.path:
         sys.path.insert(0, str(_PLUGIN_DIR))
     import plugin_schemas as schemas  # type: ignore
     from plugin_tools import (tool_dream_cycle_propose, tool_dream_cycle_status, tool_dream_cycle_apply,  # type: ignore
                               tool_dream_cycle_rollback, tool_dream_cycle_receipts,
-                              tool_dream_cycle_review_status, tool_dream_cycle_snooze)
+                              tool_dream_cycle_review_status, tool_dream_cycle_snooze, _cfg, _home)
 
 
 def handle_slash(args: str = "") -> str:
@@ -80,7 +80,6 @@ def _cli_backfill(args) -> None:
     import time
     from datetime import date as _date
     from dream_cycle.backfill import run_backfill, status_report
-    from plugin_tools import _cfg, _home
     home = _home()
     if getattr(args, "status", False):
         print(json.dumps(status_report(home), indent=2))
@@ -129,7 +128,6 @@ def _cli_handler(args) -> None:
         print(tool_dream_cycle_snooze())
     elif cmd == "remind":
         from dream_cycle.remind import emit_for_scheduler
-        from plugin_tools import _cfg, _home
         text = emit_for_scheduler(_home(), _cfg())
         if text:
             print(text)
@@ -185,7 +183,6 @@ def _make_pre_llm_call():
             from dream_cycle.config import load_config
             from dream_cycle.paths import data_root
             from dream_cycle.remind import turn_reminder_context
-            from plugin_tools import _home
             home = _home()
             cfg_path = data_root(home) / "config.yaml"
             cfg = load_config(cfg_path if cfg_path.is_file() else None)
