@@ -79,7 +79,7 @@ def _setup_cli(parser) -> None:
 def _cli_backfill(args) -> None:
     import time
     from datetime import date as _date
-    from dream_cycle.backfill import run_backfill, status_report
+    from dream_cycle.backfill import STOP, run_backfill, status_report
     home = _home()
     if getattr(args, "status", False):
         print(json.dumps(status_report(home), indent=2))
@@ -95,9 +95,15 @@ def _cli_backfill(args) -> None:
         rep = run_backfill(home, since=since, until=until, config=_cfg(), max_chunks=args.max_chunks,
                            dry_run=args.dry_run, restart=args.restart)
         args.restart = False  # only the first pass restarts
-        if rep.get("status") != "paused" or "max-chunks" in (rep.get("paused_because") or "") or time.time() >= deadline:
+        why = rep.get("paused_because") or ""
+        if rep.get("status") != "paused" or "max-chunks" in why or "terminated" in why or time.time() >= deadline:
             break
-        time.sleep(60)
+        for _ in range(60):  # a SIGTERM during the wait ends it at once
+            if STOP["flag"]:
+                break
+            time.sleep(1)
+        if STOP["flag"]:
+            break
     st = rep.get("stage") or {}
     samples = []
     for d in (st.pop("samples", None) or [])[: max(0, int(args.samples))]:

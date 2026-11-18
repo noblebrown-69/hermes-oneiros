@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import sqlite3
 import subprocess
 import time
@@ -91,6 +92,17 @@ def guard_reason(cfg: Dict[str, Any], *, now: Optional[datetime] = None,
     if bf.get("check_busy", True):
         return llama_probe(bf["llama_url"]) or process_probe(bf["busy_process_patterns"])
     return None
+
+
+# Set by SIGTERM (e.g. `timeout` at a window boundary): finish the chunk, save, stage, exit.
+STOP = {"flag": False}
+
+
+def _install_term_handler() -> None:
+    try:
+        signal.signal(signal.SIGTERM, lambda _s, _f: STOP.update(flag=True))
+    except ValueError:  # not the main thread
+        pass
 
 
 def _go_gentle(nice: int) -> None:
@@ -367,6 +379,7 @@ def run_backfill(home: Path, *, since: Optional[date] = None, until: Optional[da
         state["done"] = False
     if gentle:
         _go_gentle(int(bf["nice"]))
+        _install_term_handler()
     hi_ts = datetime.combine(date.fromisoformat(state["until"]), dtime(23, 59, 59)).timestamp()
     honor = bool(cfg.get("honor_nosave", True))
     status, why, done_chunks = "complete", "", 0
@@ -375,6 +388,9 @@ def run_backfill(home: Path, *, since: Optional[date] = None, until: Optional[da
         while True:
             if max_chunks is not None and done_chunks >= max_chunks:
                 status, why = "paused", f"stopped after {done_chunks} chunk(s) (--max-chunks)"
+                break
+            if STOP["flag"]:
+                status, why = "paused", "terminated (SIGTERM); progress saved"
                 break
             why = guard_reason(cfg, now=now_fn(), llama_probe=llama_probe, process_probe=process_probe) or ""
             if why:
