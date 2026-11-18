@@ -83,12 +83,16 @@ def tool_dream_cycle_status(**_):
 
 def tool_dream_cycle_apply(proposal_id: str | None = None, keep: str | None = None, evidence: str | None = None,
                            actor: str | None = None, date: str | None = None, dry_run: bool = False,
-                           accepted: bool = False, retire=None, all_lines: bool = False, **_):
+                           accepted: bool = False, retire=None, all_lines: bool = False,
+                           all_nights: bool = False, **_):
     """Apply one reviewed proposal (or all ledger-accepted ones). Gated by apply_enabled."""
     try:
         if accepted:
-            return json.dumps({"ok": True, "results": dc_apply.apply_accepted(_home(), config=_cfg(), day=date),
-                               "model_used": False})
+            if all_nights and not date:
+                res = dc_apply.apply_accepted_all_nights(_home(), config=_cfg(), dry_run=bool(dry_run))
+            else:
+                res = dc_apply.apply_accepted(_home(), config=_cfg(), day=date, dry_run=bool(dry_run))
+            return json.dumps({"ok": True, "results": res, "model_used": False})
         if not proposal_id or not keep:
             return _err("proposal_id and keep are required (or accepted=true)")
         r = dc_apply.apply_proposal(_home(), proposal_id, keep, evidence or "", actor or "",

@@ -39,7 +39,7 @@ import shutil
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Iterable, Any, Dict, List, Optional
 
 from .config import default_config, validate_config
 from .errors import DreamCycleError
@@ -47,7 +47,8 @@ from .markers import is_superseded_line
 from .paths import LockBusy, acquire_lock, data_root, is_disabled, memory_file_lock, release_lock
 from .propose import line_value_spans, _normalize
 from .sessions import ground_value
-from .review import append_event, latest_decisions, read_reviews, latest_decisions_across
+from .review import (append_event, latest_decisions, read_reviews, latest_decisions_across,
+                     effective_decisions, effective_across, iter_stage_dirs)
 
 # Test seam: called with the target path after the CAS read is planned, just before the
 # final re-check + atomic write (lets tests simulate a writer that ignores the lock).
@@ -203,21 +204,44 @@ def stale_reason(prop: Dict[str, Any], text: str) -> Optional[str]:
 
     Proposals carry ``file_sha256`` and ``lines`` ({line_no: text}) from propose
     time. A changed file is fine as long as every cited line is byte-identical.
-    Append-style user-fact proposals cite no lines: they are fresh when the file
-    sha still matches, otherwise refused (re-propose).
+    Append-style user-fact proposals (v0.8.9) are the same: they cite no lines
+    of their own, so an unrelated edit does not make them stale. Only a changed
+    cited anchor line is a conflict. A duplicate is refused separately
+    (``append_duplicate``), and the char limit is enforced at write time.
     """
     lines_then = prop.get("lines")
     if not prop.get("file_sha256") or not isinstance(lines_then, dict):
         return "proposal predates freshness fields (no file_sha256/lines); re-run propose"
     if sha256(text) == prop["file_sha256"]:
         return None
-    if prop.get("action") == "append" or prop.get("kind") == "user_fact":
-        return "target file changed since propose; re-run propose before append"
     now = text.splitlines()
     for n, then in lines_then.items():
         i = int(n) - 1
         if i >= len(now) or now[i] != then:
             return f"line {n} changed since propose ({prop.get('generated_at') or 'stage time'}); re-run propose"
+    return None
+
+
+def append_duplicate(prop: Dict[str, Any], keep: str, text: str) -> Optional[str]:
+    """Why an append would duplicate what the file already says, else None."""
+    pid = prop.get("proposal_id")
+    if pid and f"[{pid}]" in text and "dream-cycle append" in text:
+        for ln in text.splitlines():
+            if ln.startswith("# dream-cycle append") and ln.rstrip().endswith(f"[{pid}]"):
+                return f"already appended for proposal {pid}"
+    line = (prop.get("proposed_line") or keep or "").strip()
+    if line and line.lstrip("- ").strip() and any(ln.strip() == line for ln in text.splitlines()):
+        return "the same line is already in the file"
+    try:
+        from types import SimpleNamespace
+        from .user_facts import already_in_text
+        fact = SimpleNamespace(category=str(prop.get("category") or "").upper(),
+                               summary=str(keep or (prop.get("values") or [""])[0]),
+                               proposed_line=str(prop.get("proposed_line") or keep or ""))
+        if already_in_text(fact, text):
+            return "the file already carries this fact"
+    except Exception:
+        pass
     return None
 
 
@@ -262,11 +286,11 @@ def apply_proposal(home: Path, proposal_id: str, keep: str, evidence: str, actor
             for key in ("file_sha256", "lines", "line_nos"):
                 if overlay.get(key) is not None:
                     prop[key] = overlay[key]
-        last = latest_decisions(stage).get(proposal_id, {})
+        last = effective_decisions(stage).get(proposal_id, {})
         if last.get("decision") == "applied":
             return ApplyResult(False, "refused", f"already applied (receipt {last.get('receipt_id')}); roll back first")
         # Today first, then any prior day (v0.4.1) — a reject stays a reject.
-        across = latest_decisions_across(stage.parent).get(proposal_id, {})
+        across = effective_across(stage.parent).get(proposal_id, {})
         if last.get("decision") == "reject" or across.get("decision") == "reject":
             return ApplyResult(False, "refused", "proposal was rejected in review.jsonl")
         values = [_normalize(v) for v in prop.get("values", [])]
@@ -322,8 +346,11 @@ def apply_proposal(home: Path, proposal_id: str, keep: str, evidence: str, actor
 def _refuse_logged(stage: Path, proposal_id: str, actor: str, msg: str, dry_run: bool, **extra) -> ApplyResult:
     reason = (msg or "").strip() or "apply refused"
     if not dry_run:
-        append_event(stage, {"proposal_id": proposal_id, "decision": "apply-refused", "actor": actor,
-                             "evidence": reason, "reason": reason, **extra})
+        last = next((r for r in reversed(read_reviews(stage)) if r.get("proposal_id") == proposal_id), None)
+        # A retry that fails for the same reason does not grow the ledger.
+        if not (last and last.get("decision") == "apply-refused" and last.get("reason") == reason):
+            append_event(stage, {"proposal_id": proposal_id, "decision": "apply-refused", "actor": actor,
+                                 "evidence": reason, "reason": reason, **extra})
     return ApplyResult(False, "refused", reason, file=extra.get("file"))
 
 
@@ -361,6 +388,10 @@ def _apply_locked(home, cfg, root, stage, prop, proposal_id, target, keep, retir
                               sha_now=sha256(text), sha_at_propose=prop.get("file_sha256"))
     d = (today or date.today()).isoformat()
     is_append = prop.get("action") == "append" or prop.get("kind") == "user_fact"
+    if is_append:
+        dup = append_duplicate({**prop, "proposal_id": proposal_id}, keep, text)
+        if dup:
+            return _refuse_logged(stage, proposal_id, actor, f"duplicate: {dup}", dry_run, file=str(target))
     try:
         if is_append:
             line = prop.get("proposed_line") or keep
@@ -377,7 +408,7 @@ def _apply_locked(home, cfg, root, stage, prop, proposal_id, target, keep, retir
     limit = _char_limit(home, cfg, target)
     if limit and len(new_text) > limit and len(new_text) > len(text):
         return ApplyResult(False, "refused", f"{target.name} would be {len(new_text)} chars (limit {limit}); "
-                                             "trim memory first or set apply_max_chars")
+                                             "trim memory first or set apply_max_chars", file=str(target))
     res = ApplyResult(True, "dry-run", f"{len(changes)} line(s) + {len(markers)} marker(s) would change",
                       file=str(target), sha_before=sha256(text), sha_after=sha256(new_text),
                       changes=changes, markers=markers, evidence_status=g["evidence_status"], grounding=g)
@@ -466,15 +497,18 @@ def _shift_after_sibling(prop: Dict[str, Any], first_line: int, n_markers: int,
 
 
 def apply_accepted(home: Path, *, config: Optional[Dict[str, Any]] = None, day: Optional[str] = None,
-                   actor: str = "dream-cycle-nightly") -> List[Dict[str, Any]]:
-    """Apply every proposal whose *today's* review row is ``accept`` with a ``keep`` value.
+                   actor: str = "dream-cycle-nightly", dry_run: bool = False,
+                   only_ids: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
+    """Apply every proposal whose review row in one night is ``accept`` with a ``keep`` value.
 
-    Prior-day accepts are never auto-applied (v0.4.1). A guardian must accept
-    again in the current stage. Blank evidence on the accept row is preserved.
-    Several accepts that target one file are applied in one batch: a sibling
-    write's marker or append is not treated as an outside edit. A cited line
-    that actually changed, or a file touched by something other than this
-    batch, is still refused.
+    One night: ``day`` (default: the newest night). For every night with an
+    accepted, unapplied row use ``apply_accepted_all_nights``. A proposal whose
+    accept was followed by an ``apply-refused`` row is still accepted (retry).
+    Blank evidence on the accept row is preserved. Several accepts that target
+    one file are applied in one batch: a sibling write's marker or append is not
+    treated as an outside edit. A cited line that actually changed, or a file
+    touched by something other than this batch, is still refused.
+    ``dry_run`` plans every row and writes nothing. ``only_ids`` limits the set.
     """
     cfg = validate_config(config or default_config())
     try:
@@ -485,11 +519,13 @@ def apply_accepted(home: Path, *, config: Optional[Dict[str, Any]] = None, day: 
         summ = json.loads((stage / "summary.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         summ = {}
+    wanted = None if only_ids is None else set(only_ids)
     working = {p.get("proposal_id"): dict(p) for p in (summ.get("proposals") or []) if p.get("proposal_id")}
     batch_sha: Dict[str, str] = {}
     out = []
-    # Today-only: never pull an accept from a prior stage_day.
-    for pid, row in latest_decisions(stage).items():
+    for pid, row in effective_decisions(stage).items():
+        if wanted is not None and pid not in wanted:
+            continue
         if row.get("carried_from"):
             continue  # carried rows are reject/defer only; belt-and-suspenders
         if not (row.get("decision") == "accept" and row.get("keep")):
@@ -505,9 +541,13 @@ def apply_accepted(home: Path, *, config: Optional[Dict[str, Any]] = None, day: 
             if current == batch_sha[target] and prop.get("file_sha256") == current:
                 overlay = {k: prop.get(k) for k in ("file_sha256", "lines", "line_nos")}
         r = apply_proposal(home, pid, row["keep"], row.get("evidence", ""), f"{row['actor']} via {actor}",
-                           config=cfg, day=stage.name, retire=row.get("retire"), overlay=overlay)
-        out.append({"proposal_id": pid, **r.to_dict()})
-        if not (r.ok and r.status == "applied" and target):
+                           config=cfg, day=stage.name, retire=row.get("retire"), overlay=overlay,
+                           dry_run=dry_run)
+        item = {"proposal_id": pid, "day": stage.name, **r.to_dict()}
+        if row.get("blocked_reason"):
+            item["previously_refused"] = row["blocked_reason"]
+        out.append(item)
+        if dry_run or not (r.ok and r.status == "applied" and target):
             continue
         try:
             new_text = Path(target).read_text(encoding="utf-8")
@@ -522,6 +562,38 @@ def apply_accepted(home: Path, *, config: Optional[Dict[str, Any]] = None, day: 
             if shifted is not None:
                 working[oid] = shifted
         batch_sha[target] = sha256(new_text)
+    return out
+
+
+def accepted_nights(home: Path, config: Optional[Dict[str, Any]] = None) -> Dict[str, List[str]]:
+    """Night -> proposal ids with an accept that is still open (not applied, rejected or reverted).
+
+    Reads each id's newest state across all nights, so an accept that a later
+    night rejected, or that already applied, is not listed.
+    """
+    cfg = validate_config(config or default_config())
+    base = data_root(Path(home)) / cfg.get("stage_subdir", "dream-proposals")
+    out: Dict[str, List[str]] = {}
+    if not base.is_dir():
+        return out
+    for pid, row in effective_across(base).items():
+        if row.get("decision") == "accept" and row.get("keep") and not row.get("carried_from"):
+            out.setdefault(row["stage_day"], []).append(pid)
+    return dict(sorted(out.items()))
+
+
+def apply_accepted_all_nights(home: Path, *, config: Optional[Dict[str, Any]] = None,
+                              actor: str = "dream-cycle-nightly", dry_run: bool = False,
+                              only_ids: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
+    """``apply_accepted`` over every night that still holds an accepted, unapplied row."""
+    cfg = validate_config(config or default_config())
+    wanted = None if only_ids is None else set(only_ids)
+    out: List[Dict[str, Any]] = []
+    for night, pids in accepted_nights(home, cfg).items():
+        ids = [p for p in pids if wanted is None or p in wanted]
+        if not ids:
+            continue
+        out.extend(apply_accepted(home, config=cfg, day=night, actor=actor, dry_run=dry_run, only_ids=ids))
     return out
 
 

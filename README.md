@@ -20,11 +20,11 @@ It never rewrites memory. It never calls a model. It's a deterministic regex
 pass with a lock, a kill switch, and a dated paper trail.
 
 This repository is the Oneiros Dream Cycle plugin only (catalog name `oneiros`,
-plugin id `dream-cycle`, version 0.8.8). Distinct from the community plugin
+plugin id `dream-cycle`, version 0.8.9). Distinct from the community plugin
 `hermes-dreaming`.
 
 The official catalog entry is `plugin-catalog/oneiros.yaml` in
-NousResearch/hermes-agent (name `oneiros`, version 0.8.8).
+NousResearch/hermes-agent (name `oneiros`, version 0.8.9).
 `catalog/dream-cycle.yaml` in this repo is a stale draft, not that entry.
 
 ## Before / after
@@ -266,6 +266,26 @@ the plugin gets a generic install message.
 `scripts/scrub-check.sh` checks generic secret and home-path patterns only.
 Extra name patterns belong in gitignored `scripts/scrub-local.txt` (one
 extended regex per line). The published script does not list them.
+
+### Apply across nights, refused rows, reminders (v0.8.9)
+
+**Apply accepted** now covers every night that still holds an accepted,
+unapplied row, not only the newest night. `POST /apply` reads `day` and
+`profile` from the JSON body or the query string; with a `day` it applies that
+night, with none (or `all_nights: true`) it walks all nights. The tool and CLI
+keep one night by default; pass `all_nights` / `--all-nights` for every night.
+
+An accepted `user_fact` append is refused only for a true conflict: a changed
+anchor line it cites, a duplicate of what the file already says, or the char
+limit. An unrelated edit to the file no longer makes it stale.
+
+An `apply-refused` row never replaces an accept. The dream shows as accepted,
+"Refused (reason)", with a **Retry apply** action, and it is not counted as
+pending in the page or in reminders. A retry that fails for the same reason
+does not add another ledger row.
+
+The reminder counts the night its link opens, and says how many more are
+waiting on other nights. `GET /proposals` no longer writes `review.jsonl`.
 
 ### Host YAML, locks, and hooks (v0.8.8)
 

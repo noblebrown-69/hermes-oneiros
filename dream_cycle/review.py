@@ -14,8 +14,14 @@ The latest row per proposal_id wins when computing status; older rows stay.
 v0.4.1: decisions carry across days. ``undecided`` / status consult the latest
 row for a proposal_id across all ``dream-proposals/*/review.jsonl``. Propose
 copies a prior reject/defer into today's ledger with ``carried_from`` so the
-trail stays auditable. Accepts are NEVER carried — apply --accepted only acts
-on an accept recorded in today's stage (and still re-checks file sha).
+trail stays auditable. Accepts are never carried into another night's ledger.
+Apply reads an accept from the night that holds it (v0.8.9: ``--all-nights`` /
+the dashboard walk every night with an accepted, unapplied row) and still
+re-checks the proposal against the live file.
+
+v0.8.9: an ``apply-refused`` row never replaces an accept. ``effective_decisions``
+keeps the accept and attaches ``blocked_reason`` so the proposal shows as
+"accepted, refused (reason)" with a retry, not as pending.
 """
 from __future__ import annotations
 
@@ -138,6 +144,37 @@ def latest_decisions_across(proposals_root: Path) -> Dict[str, Dict[str, Any]]:
     return out
 
 
+def effective_decisions(stage: Path) -> Dict[str, Dict[str, Any]]:
+    """Per proposal id: the row that decides its state, one night.
+
+    Same as ``latest_decisions`` except that an ``apply-refused`` row after an
+    ``accept`` does not replace the accept. The accept row is returned with
+    ``blocked_reason`` / ``blocked_ts`` added. A newer accept clears the block.
+    """
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in read_reviews(stage):
+        pid = r.get("proposal_id")
+        if not pid:
+            continue
+        if r.get("decision") == "apply-refused":
+            prev = out.get(pid)
+            if prev and prev.get("decision") == "accept":
+                out[pid] = {**prev, "blocked_reason": r.get("reason") or r.get("evidence") or "apply refused",
+                            "blocked_ts": r.get("ts")}
+                continue
+        out[pid] = r
+    return out
+
+
+def effective_across(proposals_root: Path) -> Dict[str, Dict[str, Any]]:
+    """``effective_decisions`` over every night, later nights win. Rows carry ``stage_day``."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for stage in iter_stage_dirs(proposals_root):
+        for pid, r in effective_decisions(stage).items():
+            out[pid] = {**r, "stage_day": stage.name}
+    return out
+
+
 def undecided(stage: Path, proposals: Iterable[Dict[str, Any]], *,
               across: bool = True) -> List[Dict[str, Any]]:
     """Proposals with no accept/reject yet (defer counts as still open).
@@ -146,7 +183,7 @@ def undecided(stage: Path, proposals: Iterable[Dict[str, Any]], *,
     (v0.4.1). Pass across=False to read only ``stage``'s own review.jsonl.
     """
     stage = Path(stage)
-    dec = latest_decisions_across(stage.parent) if across else latest_decisions(stage)
+    dec = effective_across(stage.parent) if across else effective_decisions(stage)
     res = []
     for p in proposals:
         pid = p.get("proposal_id") or proposal_id(p)
@@ -213,7 +250,7 @@ def accept_pending(stage: Path, proposals: Iterable[Dict[str, Any]], actor: str,
     (already-decided ids are skipped). Evidence may be empty.
     """
     stage = Path(stage)
-    today = latest_decisions(stage)
+    today = effective_decisions(stage)
     wanted = None if proposal_ids is None else set(proposal_ids)
     to_accept: List[tuple] = []
     for p in proposals:
@@ -256,7 +293,7 @@ def revert_batch(stage: Path, batch_id: str, actor: str, *,
     known = any(r.get("batch_id") == batch_id for r in all_rows)
     if not known:
         return {"batch_id": batch_id, "count": 0, "rows": [], "unknown": True}
-    latest = latest_decisions(stage)
+    latest = effective_decisions(stage)
     rows: List[Dict[str, Any]] = []
     for acc in members:
         pid = acc.get("proposal_id")

@@ -23,7 +23,9 @@ _PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from dream_cycle.apply import apply_accepted, apply_proposal, list_receipts, rollback  # noqa: E402
+from dream_cycle.apply import (  # noqa: E402
+    apply_accepted, apply_accepted_all_nights, apply_proposal, list_receipts, rollback,
+)
 from dream_cycle.config import load_config  # noqa: E402
 from dream_cycle.paths import data_root, is_disabled  # noqa: E402
 from dream_cycle.remind import review_snapshot, snooze as snooze_reminders  # noqa: E402
@@ -31,6 +33,8 @@ from dream_cycle.review import (  # noqa: E402
     append_review,
     accept_pending,
     carry_prior_decisions,
+    effective_across,
+    effective_decisions,
     latest_decisions,
     latest_decisions_across,
     proposal_id as make_proposal_id,
@@ -46,6 +50,15 @@ _SAFE_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SAFE_PID = re.compile(r"^[a-f0-9]{8,16}$")
 _SAFE_RECEIPT = re.compile(r"^[A-Za-z0-9._:-]{8,96}$")
 _SAFE_BATCH = re.compile(r"^b[a-f0-9]{12}$")
+
+
+def _pick(body_value: Optional[str], query_value: Optional[str]) -> Optional[str]:
+    """Body field first, then the query string. The page puts ``profile`` and
+    ``day`` in the URL, so a POST reads both (v0.8.9)."""
+    for v in (body_value, query_value):
+        if v is not None and str(v).strip():
+            return str(v).strip()
+    return None
 
 
 def _home(profile: Optional[str] = None) -> Path:
@@ -343,13 +356,10 @@ def proposals(day: Optional[str] = None, profile: Optional[str] = None) -> Dict[
         return {"ok": True, "installed": True, "day": day, "proposals": [], "reviews": []}
     summ = _summary(stage)
     props = summ.get("proposals") or []
-    # ensure carry is reflected for display even if nightly hasn't rewritten summary
-    try:
-        carry_prior_decisions(stage, props)
-    except Exception:
-        pass
-    across = latest_decisions_across(stage.parent)
-    today = latest_decisions(stage)
+    # Read only (v0.8.9): a GET never writes review.jsonl. Prior-night rejects
+    # and defers show through ``across`` below; the nightly run carries them.
+    across = effective_across(stage.parent)
+    today = effective_decisions(stage)
     rows = []
     for p in props:
         pid = p.get("proposal_id") or make_proposal_id(p)
@@ -363,6 +373,8 @@ def proposals(day: Optional[str] = None, profile: Optional[str] = None) -> Dict[
             "carried_from": last.get("carried_from") or (last.get("stage_day") if last.get("stage_day") != stage.name else None),
             "keep": last.get("keep"),
             "evidence": last.get("evidence"),
+            "blocked_reason": last.get("blocked_reason"),
+            "decision_day": last.get("stage_day") or stage.name,
             "note": last.get("note") if last.get("note") is not None else p.get("note"),
             # defer counts as decided for the dashboard (buttons hide until Change decision)
             "is_undecided": last.get("decision") not in ("accept", "reject", "defer", "applied", "rolled-back"),
@@ -391,8 +403,9 @@ class ReviewBody(BaseModel):
 
 
 @router.post("/review")
-def review(body: ReviewBody) -> Dict[str, Any]:
-    home = _home(body.profile)
+def review(body: ReviewBody, profile: Optional[str] = None, day: Optional[str] = None) -> Dict[str, Any]:
+    body.day = _pick(body.day, day)
+    home = _home(_pick(body.profile, profile))
     if not _installed(home):
         raise HTTPException(status_code=404, detail="Oneiros not installed on this profile")
     cfg = _cfg(home)
@@ -439,9 +452,11 @@ class ReviewBatchBody(BaseModel):
 
 
 @router.post("/review/accept-all")
-def review_accept_all(body: ReviewBatchBody) -> Dict[str, Any]:
+def review_accept_all(body: ReviewBatchBody, profile: Optional[str] = None,
+                      day: Optional[str] = None) -> Dict[str, Any]:
     """Accept every pending proposal shown (optional id filter). review.jsonl only."""
-    home = _home(body.profile)
+    body.day = _pick(body.day, day)
+    home = _home(_pick(body.profile, profile))
     if not _installed(home):
         raise HTTPException(status_code=404, detail="Oneiros not installed on this profile")
     cfg = _cfg(home)
@@ -483,9 +498,11 @@ class UndoBatchBody(BaseModel):
 
 
 @router.post("/review/undo-batch")
-def review_undo_batch(body: UndoBatchBody) -> Dict[str, Any]:
+def review_undo_batch(body: UndoBatchBody, profile: Optional[str] = None,
+                      day: Optional[str] = None) -> Dict[str, Any]:
     """Append reverted rows for an Accept-all batch. Never deletes ledger lines."""
-    home = _home(body.profile)
+    body.day = _pick(body.day, day)
+    home = _home(_pick(body.profile, profile))
     if not _installed(home):
         raise HTTPException(status_code=404, detail="Oneiros not installed on this profile")
     cfg = _cfg(home)
@@ -515,50 +532,50 @@ class ApplyBody(BaseModel):
     day: str | None = None
     actor_user: str | None = None
     dry_run: bool = False
-    accepted: bool = False  # apply all today's accepts
+    accepted: bool = False  # apply every accepted, unapplied row
+    all_nights: bool | None = None  # accepted: every night (default when no day is given)
+    proposal_ids: list[str] | None = None  # accepted: limit to these ids (retry one row)
     profile: str | None = None
 
 
 @router.post("/apply")
-def apply_route(body: ApplyBody) -> Dict[str, Any]:
-    home = _home(body.profile)
+def apply_route(body: ApplyBody, profile: Optional[str] = None, day: Optional[str] = None) -> Dict[str, Any]:
+    body.day = _pick(body.day, day)
+    home = _home(_pick(body.profile, profile))
     if not _installed(home):
         raise HTTPException(status_code=404, detail="Oneiros not installed on this profile")
+    if body.day and not _SAFE_DAY.match(body.day):
+        raise HTTPException(status_code=400, detail="day must be YYYY-MM-DD")
     cfg = _cfg(home)
     gates = _gate_flags(home, cfg)
     if not body.dry_run and not gates["can_apply"]:
         raise HTTPException(status_code=403, detail="; ".join(gates["block_reasons"]) or "apply blocked")
     actor = _actor(body.actor_user)
     if body.accepted:
-        if body.dry_run:
-            # dry-run each today's accept
-            stage = _latest_stage(home, cfg)
-            if stage is None:
-                return {"ok": True, "results": [], "message": "no stage"}
-            results = []
-            for pid, row in latest_decisions(stage).items():
-                if row.get("carried_from"):
-                    continue
-                if row.get("decision") == "accept" and row.get("keep"):
-                    # Pass the stored evidence through, even when it is blank.
-                    # Do not invent a dry-run source.
-                    r = apply_proposal(
-                        home, pid, row["keep"], row.get("evidence") or "",
-                        f"{row.get('actor')} via {actor}", config=cfg, day=stage.name,
-                        dry_run=True, retire=row.get("retire"),
-                    )
-                    results.append({"proposal_id": pid, **r.to_dict()})
-            return {"ok": True, "dry_run": True, "results": results, "actor": actor}
-        out = apply_accepted(home, config=cfg, day=body.day, actor=actor)
-        return {"ok": True, "dry_run": False, "results": out, "actor": actor}
+        ids = None
+        if body.proposal_ids:
+            for pid in body.proposal_ids:
+                if not _SAFE_PID.match(pid):
+                    raise HTTPException(status_code=400, detail="invalid proposal_id")
+            ids = list(body.proposal_ids)
+        # A named night applies that night only. With no night, or with
+        # all_nights, walk every night that still holds an accepted,
+        # unapplied row. The newest night alone is no longer the default.
+        one_night = bool(body.day) and not body.all_nights
+        if one_night:
+            results = apply_accepted(home, config=cfg, day=body.day, actor=actor,
+                                     dry_run=body.dry_run, only_ids=ids)
+        else:
+            results = apply_accepted_all_nights(home, config=cfg, actor=actor,
+                                                dry_run=body.dry_run, only_ids=ids)
+        return {"ok": True, "dry_run": bool(body.dry_run), "scope": "night" if one_night else "all-nights",
+                "day": body.day if one_night else None, "results": results, "actor": actor}
     # single proposal
     if not body.proposal_id or not _SAFE_PID.match(body.proposal_id):
         raise HTTPException(status_code=400, detail="proposal_id required")
     if not body.keep:
         raise HTTPException(status_code=400, detail="keep required")
     evidence = " ".join((body.evidence or "").split())
-    if body.day and not _SAFE_DAY.match(body.day):
-        raise HTTPException(status_code=400, detail="invalid day")
     r = apply_proposal(
         home, body.proposal_id, body.keep, evidence, actor,
         config=cfg, day=body.day, dry_run=body.dry_run, retire=body.retire,
@@ -587,8 +604,8 @@ class RollbackBody(BaseModel):
 
 
 @router.post("/rollback")
-def rollback_route(body: RollbackBody) -> Dict[str, Any]:
-    home = _home(body.profile)
+def rollback_route(body: RollbackBody, profile: Optional[str] = None) -> Dict[str, Any]:
+    home = _home(_pick(body.profile, profile))
     if not _installed(home):
         raise HTTPException(status_code=404, detail="Oneiros not installed on this profile")
     if not _SAFE_RECEIPT.match(body.receipt_id):
