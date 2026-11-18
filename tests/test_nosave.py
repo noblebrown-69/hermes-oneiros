@@ -136,7 +136,7 @@ def test_first_user_message_skips_whole_session():
          "line_sha256": "c"},
     ]
     idx = scan_messages(msgs)
-    assert "s1" in idx.session_ids
+    assert all(idx.is_skipped("s1", m["message_id"]) for m in msgs)
     assert idx.counts()["sessions_skipped"] == 1
     assert idx.counts()["exchanges_skipped"] == 0
     assert all(idx.is_skipped("s1", m["message_id"], m["line_sha256"]) for m in msgs)
@@ -155,7 +155,7 @@ def test_whole_conversation_mid_session_skips_earlier_facts():
          "line_sha256": "c"},
     ]
     idx = scan_messages(msgs)
-    assert "s1" in idx.session_ids
+    assert all(idx.is_skipped("s1", m["message_id"]) for m in msgs)
     assert idx.is_skipped("s1", 1, "a")
     assert "whole_conversation" in idx.skips[0].tags
 

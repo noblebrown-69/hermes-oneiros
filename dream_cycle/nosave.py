@@ -4,11 +4,17 @@ Scans role=user messages for an explicit don't-save / off-the-record directive
 and returns skipped ranges. No model calls. No network. Never stores message
 text in the status screen or the review ledger — hashes and reason codes only.
 
-Scope:
-  * phrase in the first real user message of a session, or a phrase that
-    names "this whole conversation" (or equivalent) → skip the whole session
+Scope (v0.8.10 - never a whole long session):
+  * a directive in the first real user message of a session, or one that names
+    "this whole conversation" (or equivalent) → skip that *stretch*: the run of
+    messages around it with no gap longer than ``STRETCH_GAP_S`` (6 h), ending
+    early at an explicit "back on the record" message. A Desktop chat that lives
+    for months is many stretches; only the marked one is skipped.
   * otherwise → skip the exchange (that user message plus following non-user
     turns until the next user message)
+  * only what the user *typed* is scanned. Pasted pages and ``--- Attached
+    Context ---`` blocks are not directives, and a very long message is scanned
+    at its head and tail only.
 
 Quote / negation guards: quoted or fenced text, questions about the feature,
 first-person declaratives ("I don't remember"), and log-looking lines do not
@@ -161,6 +167,45 @@ def _is_meta(bare: str, start: int) -> bool:
     return False
 
 
+
+# Seconds of silence that end a "stretch" (one sitting) inside a long session.
+STRETCH_GAP_S = 6 * 3600
+# A message longer than this is mostly pasted material; scan head and tail only.
+LONG_MESSAGE_CHARS = 3000
+_HEAD, _TAIL = 1200, 600
+
+_ATTACHED = re.compile(r"(?m)^[ \t]*-{2,}[ \t]*Attached Context[ \t]*-{2,}[ \t]*$")
+_RESUME = re.compile(
+    r"(?i)\b(?:back\s+on\s+the\s+record|on\s+the\s+record\s+again|"
+    r"(?:you\s+can|ok(?:ay)?\s+to|feel\s+free\s+to|resume|start)\s+(?:save|saving|remember|remembering|record|recording)"
+    r"(?:\s+(?:again|this|now))?)\b"
+)
+
+
+def typed_text(content: str) -> str:
+    """What the user typed: drop attached context blocks, and the middle of a
+    very long message (a pasted page that merely *mentions* a directive)."""
+    t = content or ""
+    m = _ATTACHED.search(t)
+    if m:
+        t = t[: m.start()]
+    if len(t) > LONG_MESSAGE_CHARS:
+        t = t[:_HEAD] + "\n" + t[-_TAIL:]
+    return t
+
+
+def is_resume(content: str) -> bool:
+    """True when the user explicitly puts the conversation back on the record."""
+    bare = strip_quoted_and_code(typed_text(content))
+    for m in _RESUME.finditer(bare):
+        if _is_meta(bare, m.start()):
+            continue
+        if re.search(r"(?i)\b(?:don't|do\s+not|not)\s+$", bare[max(0, m.start() - 12):m.start()]):
+            continue
+        return True
+    return False
+
+
 @dataclass(frozen=True)
 class NoSaveHit:
     reason: str
@@ -171,7 +216,7 @@ def detect_nosave(text: str) -> Optional[NoSaveHit]:
     """Return a hit when ``text`` issues a real don't-save directive."""
     if not text or not str(text).strip():
         return None
-    bare = strip_quoted_and_code(text)
+    bare = strip_quoted_and_code(typed_text(text))
     if not bare.strip():
         return None
     whole = bool(_WHOLE.search(bare))
@@ -201,7 +246,7 @@ def detect_nosave(text: str) -> Optional[NoSaveHit]:
 
 @dataclass
 class SkipRecord:
-    scope: str  # "session" | "exchange"
+    scope: str  # "session" (a stretch of one) | "exchange"
     reason: str
     tags: List[str]
     session_id_sha256: str
@@ -333,8 +378,62 @@ def _mark_message(idx: NoSaveIndex, msg: Dict[str, Any]) -> None:
     idx.message_hashes.add(_msg_hash(msg))
 
 
-def scan_messages(messages: Sequence[Dict[str, Any]]) -> NoSaveIndex:
-    """Build a skip index from a conversation (any roles; only user text triggers)."""
+def _stretches(ordered: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """Split one session's messages into sittings (gap > STRETCH_GAP_S starts a new one)."""
+    out: List[List[Dict[str, Any]]] = []
+    last: Optional[float] = None
+    for m in ordered:
+        ts = _sort_key(m)[0]
+        if last is None or (ts and last and ts - last > STRETCH_GAP_S):
+            out.append([])
+        out[-1].append(m)
+        if ts:
+            last = ts
+    return out
+
+
+def first_user_ids(hermes_home: Path, session_ids: Iterable[str]) -> Dict[str, Any]:
+    """sid -> id of the session's true first real user message (state.db, read-only).
+
+    Lets ``scan_messages`` tell "the chat opened with this directive" from "this is
+    merely the first message inside my lookback window" for a session that is months old.
+    """
+    import sqlite3
+    out: Dict[str, Any] = {}
+    db = Path(hermes_home) / "state.db"
+    if not db.is_file():
+        return out
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        for sid in {str(s) for s in session_ids if s}:
+            for mid, content in con.execute(
+                "SELECT id, content FROM messages WHERE session_id = ? AND role = 'user' "
+                "ORDER BY timestamp, id LIMIT 40", (sid,)):
+                if _is_real_user({"role": "user", "content": content or ""}):
+                    out[sid] = mid
+                    break
+    except (sqlite3.Error, OSError):
+        return out
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+    return out
+
+
+def scan_messages(messages: Sequence[Dict[str, Any]],
+                  first_ids: Optional[Dict[str, Any]] = None) -> NoSaveIndex:
+    """Build a skip index from a conversation (any roles; only user text triggers).
+
+    ``first_ids`` (see ``first_user_ids``) names each session's true first user
+    message; without it the first message in ``messages`` is taken to be it.
+
+    Skips are bounded: an exchange, or the one stretch (sitting) a session-level
+    directive appears in. Other stretches of the same session stay in play.
+    """
     idx = NoSaveIndex()
     by_sid: Dict[str, List[Dict[str, Any]]] = {}
     for m in messages:
@@ -344,56 +443,68 @@ def scan_messages(messages: Sequence[Dict[str, Any]]) -> NoSaveIndex:
         ordered = sorted(group, key=_sort_key)
         real_users = [m for m in ordered if _is_real_user(m)]
         first_user = real_users[0] if real_users else None
-        # Collect session-level vs exchange-level hits first so a later
-        # "this whole conversation" still suppresses earlier facts.
-        session_hit: Optional[Tuple[Dict[str, Any], NoSaveHit, List[str]]] = None
-        exchange_hits: List[Tuple[Dict[str, Any], NoSaveHit]] = []
-        for um in real_users:
-            hit = detect_nosave(um.get("content") or "")
-            if not hit:
-                continue
-            tags = [hit.reason]
-            is_first = um is first_user
-            if hit.whole_conversation:
-                tags.append("whole_conversation")
-            if is_first:
-                tags.append("first_user_message")
-            if hit.whole_conversation or is_first:
-                session_hit = (um, hit, tags)
-                break
-            exchange_hits.append((um, hit))
-        if session_hit:
-            um, hit, tags = session_hit
-            idx.session_ids.add(sid)
-            for m in ordered:
-                _mark_message(idx, m)
-            idx.skips.append(SkipRecord(
-                scope="session",
-                reason=hit.reason,
-                tags=tags,
-                session_id_sha256=_sid_hash(sid),
-                message_sha256=_msg_hash(um),
-            ))
-            continue
-        for um, hit in exchange_hits:
-            # user message + following non-user turns
-            try:
-                pos = ordered.index(um)
-            except ValueError:
-                pos = -1
-            _mark_message(idx, um)
-            if pos >= 0:
-                for nxt in ordered[pos + 1:]:
-                    if (nxt.get("role") or "") == "user":
+        if first_ids is not None:
+            want = first_ids.get(sid)
+            first_user = next((m for m in real_users if want is not None and m.get("message_id") == want), None)
+        for stretch in _stretches(ordered):
+            s_users = [m for m in stretch if _is_real_user(m)]
+            stretch_hit: Optional[Tuple[Dict[str, Any], NoSaveHit, List[str]]] = None
+            exchange_hits: List[Tuple[Dict[str, Any], NoSaveHit]] = []
+            for um in s_users:
+                hit = detect_nosave(um.get("content") or "")
+                if not hit:
+                    continue
+                tags = [hit.reason]
+                # "first message of the session" only means something for the stretch
+                # that opens the session; later sittings are judged message by message.
+                is_first = um is first_user
+                if hit.whole_conversation:
+                    tags.append("whole_conversation")
+                if is_first:
+                    tags.append("first_user_message")
+                if hit.whole_conversation or is_first:
+                    stretch_hit = (um, hit, tags)
+                    break
+                exchange_hits.append((um, hit))
+            if stretch_hit:
+                um, hit, tags = stretch_hit
+                end = len(stretch)
+                try:
+                    start = stretch.index(um)
+                except ValueError:
+                    start = 0
+                for k in range(start + 1, len(stretch)):
+                    if _is_real_user(stretch[k]) and is_resume(stretch[k].get("content") or ""):
+                        end = k  # back on the record: this message and the rest are in play
                         break
-                    _mark_message(idx, nxt)
-            idx.skips.append(SkipRecord(
-                scope="exchange",
-                reason=hit.reason,
-                tags=[hit.reason],
-                session_id_sha256=_sid_hash(sid),
-                message_sha256=_msg_hash(um),
-            ))
+                for m in stretch[:end]:
+                    _mark_message(idx, m)
+                idx.skips.append(SkipRecord(
+                    scope="session",
+                    reason=hit.reason,
+                    tags=tags,
+                    session_id_sha256=_sid_hash(sid),
+                    message_sha256=_msg_hash(um),
+                ))
+                continue
+            for um, hit in exchange_hits:
+                try:
+                    pos = ordered.index(um)
+                except ValueError:
+                    pos = -1
+                _mark_message(idx, um)
+                if pos >= 0:
+                    for nxt in ordered[pos + 1:]:
+                        if (nxt.get("role") or "") == "user":
+                            break
+                        _mark_message(idx, nxt)
+                idx.skips.append(SkipRecord(
+                    scope="exchange",
+                    reason=hit.reason,
+                    tags=[hit.reason],
+                    session_id_sha256=_sid_hash(sid),
+                    message_sha256=_msg_hash(um),
+                ))
     return idx
 
 

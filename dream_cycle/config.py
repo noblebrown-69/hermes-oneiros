@@ -57,6 +57,24 @@ DEFAULT: Dict[str, Any] = {
         "lookback_days": 30,
         "max_rows": 8000,
         "categories": ["PERSON", "EVENT", "PREFERENCE", "STATUS"],
+        # v0.8.10: keep a per-session cursor so a long chat is read once, not every night
+        "use_cursor": True,
+        # v0.8.10: a newer, conflicting fact becomes a replace proposal (old vs new, both dates)
+        "supersede": True,
+        # v0.8.10: propose (never apply) trims when MEMORY.md/USER.md is over its char limit
+        "propose_trims": True,
+    },
+    # v0.8.10: `dream-cycle backfill` — retroactive, chunked, niced, stage-only
+    "backfill": {
+        "chunk_rows": 400,
+        "pause_s": 0.5,
+        "nice": 19,
+        "max_proposals": 60,
+        "quiet_start": "01:30",
+        "quiet_end": "03:30",
+        "check_busy": True,
+        "llama_url": "http://127.0.0.1:8089",
+        "busy_process_patterns": [r"\.hermes/yukan2?/", r"arc[-_ ]?render|render[-_ ]?arc"],
     },
     "session_corroboration": {
         "enabled": False,
@@ -144,11 +162,16 @@ def validate_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     cats = uf.get("categories") or ["PERSON", "EVENT", "PREFERENCE", "STATUS"]
     if not isinstance(cats, list) or not cats:
         raise ConfigError("user_facts.categories must be a non-empty list")
-    bad = [c for c in cats if c not in ("PERSON", "EVENT", "PREFERENCE", "STATUS")]
+    bad = [c for c in cats if c not in ("PERSON", "EVENT", "PREFERENCE", "STATUS", "MEASURE")]
     if bad:
         raise ConfigError(f"user_facts.categories unknown: {bad}")
     uf["categories"] = cats
+    for key in ("use_cursor", "supersede", "propose_trims"):
+        if key in uf and not isinstance(uf[key], bool):
+            raise ConfigError(f"user_facts.{key} must be a boolean")
+        uf.setdefault(key, True)
     cfg["user_facts"] = uf
+    cfg["backfill"] = _validate_backfill(cfg.get("backfill"))
     if "honor_nosave" in cfg and not isinstance(cfg["honor_nosave"], bool):
         raise ConfigError("honor_nosave must be a boolean")
     cfg.setdefault("honor_nosave", True)
@@ -175,6 +198,42 @@ def _validate_profile_allowlist(raw: Any) -> list:
             raise ConfigError(f"profile_allowlist entry {name!r} is not a profile name")
         names.append(name)
     return names
+
+
+def _validate_backfill(raw: Any) -> Dict[str, Any]:
+    base = {"chunk_rows": 400, "pause_s": 0.5, "nice": 19, "max_proposals": 60,
+            "quiet_start": "01:30", "quiet_end": "03:30", "check_busy": True,
+            "llama_url": "http://127.0.0.1:8089",
+            "busy_process_patterns": [r"\.hermes/yukan2?/", r"arc[-_ ]?render|render[-_ ]?arc"]}
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ConfigError("backfill must be a mapping")
+    bf = {**base, **raw}
+    try:
+        bf["chunk_rows"] = max(10, int(bf["chunk_rows"]))
+        bf["max_proposals"] = max(1, int(bf["max_proposals"]))
+        bf["nice"] = min(19, max(0, int(bf["nice"])))
+        bf["pause_s"] = max(0.0, float(bf["pause_s"]))
+    except (TypeError, ValueError):
+        raise ConfigError("backfill.chunk_rows/max_proposals/nice must be integers, pause_s a number") from None
+    for key in ("quiet_start", "quiet_end"):
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(bf[key])):
+            raise ConfigError(f"backfill.{key} must be HH:MM")
+        bf[key] = str(bf[key])
+    if not isinstance(bf["check_busy"], bool):
+        raise ConfigError("backfill.check_busy must be a boolean")
+    pats = bf["busy_process_patterns"]
+    if not isinstance(pats, list) or not all(isinstance(x, str) for x in pats):
+        raise ConfigError("backfill.busy_process_patterns must be a list of regex strings")
+    for x in pats:
+        try:
+            re.compile(x)
+        except re.error as e:
+            raise ConfigError(f"backfill.busy_process_patterns: bad regex {x!r}: {e}") from None
+    if not str(bf["llama_url"]).startswith(("http://127.0.0.1", "http://localhost")):
+        raise ConfigError("backfill.llama_url must be a loopback http URL")
+    return bf
 
 
 def _validate_review_reminder(raw: Any) -> Dict[str, Any]:
@@ -245,7 +304,10 @@ def load_config(path: Path | str | None = None) -> Dict[str, Any]:
         sc = data.pop("session_corroboration", None)
         uf = data.pop("user_facts", None)
         rr = data.pop("review_reminder", None)
+        bf = data.pop("backfill", None)
         cfg.update(data)
+        if isinstance(bf, dict):
+            cfg["backfill"].update(bf)
         if isinstance(sc, dict):
             cfg["session_corroboration"].update(sc)
         if isinstance(uf, dict):

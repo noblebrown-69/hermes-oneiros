@@ -199,6 +199,79 @@ def plan_append(text: str, line: str, evidence: str, pid: str, day: str) -> tupl
     return new_text, changes, [note]
 
 
+def _locate(lines: List[str], line_no: int, content: str, *, copies: int = 1) -> Optional[int]:
+    """0-based index of ``content``: the cited line number if it still holds the
+    text, else the nearest exact match. None when the text is gone (or, for a
+    duplicate trim, when fewer than ``copies`` remain)."""
+    hits = [i for i, ln in enumerate(lines) if ln == content]
+    if len(hits) < copies:
+        return None
+    if 0 < line_no <= len(lines) and lines[line_no - 1] == content:
+        return line_no - 1
+    return min(hits, key=lambda i: abs(i - (line_no - 1))) if hits else None
+
+
+_HDR = re.compile(r"^#\s*dream-cycle\s+(?:append|replace)\s+\d{4}-\d{2}-\d{2}\b.*\[[0-9a-f]{8,16}\]\s*$")
+
+
+def plan_replace(text: str, prop: Dict[str, Any], pid: str, day: str, limit: Optional[int] = None) -> tuple:
+    """Pure: swap the superseded line for the newer one. Returns (new_text, changes, markers).
+
+    The old line is found by its exact text. A ``# dream-cycle append`` header above
+    it is replaced by a short ``# dream-cycle replace`` note naming the old value, or
+    by nothing when that note would push the file over its limit. The snapshot and
+    receipt always keep the old text.
+    """
+    old = prop.get("replaces") or {}
+    new_line = (prop.get("proposed_line") or "").rstrip("\n")
+    if not old.get("line") or not new_line.strip():
+        raise ApplyRefused("replace proposal is missing its old line or new line")
+    keep_nl = text.endswith("\n")
+    lines = text.splitlines()
+    i = _locate(lines, int(old.get("line_no") or 0), old["line"])
+    if i is None:
+        raise ApplyRefused("the line this proposal supersedes is gone or changed; re-run propose")
+    if any(ln.strip() == new_line.strip() for k, ln in enumerate(lines) if k != i):
+        raise ApplyRefused("the newer fact is already in the file; reject this and trim the old line instead")
+    had_header = i > 0 and bool(_HDR.match(lines[i - 1].strip()))
+    was = f"{old.get('old_value') or old['line'].strip()[:40]}"
+    notes = [f"# dream-cycle replace {day}: was {was} ({old.get('old_as_of') or 'undated'}) [{pid}]",
+             f"# dream-cycle replace {day} [{pid}]", None]
+    new_text = text
+    note = None
+    for note in notes:
+        block = ([note] if note else []) + [new_line]
+        lo = i - 1 if had_header else i
+        trial = lines[:lo] + block + lines[i + 1:]
+        new_text = "\n".join(trial) + ("\n" if keep_nl else "")
+        if not limit or len(new_text) <= limit or len(new_text) <= len(text):
+            break
+    changes = [{"line_no": i + 1, "before": old["line"], "after": new_line}]
+    return new_text, changes, ([note] if note else [])
+
+
+def plan_trim(text: str, prop: Dict[str, Any]) -> tuple:
+    """Pure: drop the exact lines a trim proposal names. Returns (new_text, changes, [])."""
+    trim = prop.get("trim") or {}
+    want = trim.get("lines") or []
+    if not want:
+        raise ApplyRefused("trim proposal names no lines")
+    keep_nl = text.endswith("\n")
+    lines = text.splitlines()
+    drop, changes = set(), []
+    for w in want:
+        content = w.get("line", "")
+        copies = 2 if (w.get("dup") or trim.get("kind") == "duplicate") and content.strip() not in ("", "§") else 1
+        i = _locate([ln if k not in drop else "\0" for k, ln in enumerate(lines)], int(w.get("line_no") or 0),
+                    content, copies=copies)
+        if i is None:
+            raise ApplyRefused("a line this trim removes is gone or changed; re-run propose")
+        drop.add(i)
+        changes.append({"line_no": i + 1, "before": content, "after": ""})
+    out = [ln for k, ln in enumerate(lines) if k not in drop]
+    return "\n".join(out) + ("\n" if keep_nl and out else ""), changes, []
+
+
 def stale_reason(prop: Dict[str, Any], text: str) -> Optional[str]:
     """None if the proposal still describes the file; else why it is stale.
 
@@ -214,6 +287,8 @@ def stale_reason(prop: Dict[str, Any], text: str) -> Optional[str]:
         return "proposal predates freshness fields (no file_sha256/lines); re-run propose"
     if sha256(text) == prop["file_sha256"]:
         return None
+    if prop.get("action") in ("replace", "trim"):
+        return None  # v0.8.10: these find their lines by exact text at plan time (see plan_replace/plan_trim)
     now = text.splitlines()
     for n, then in lines_then.items():
         i = int(n) - 1
@@ -356,6 +431,9 @@ def _refuse_logged(stage: Path, proposal_id: str, actor: str, msg: str, dry_run:
 
 def _grounding(home, cfg, stage, summ, prop, keep) -> Dict[str, Any]:
     """Check ``keep`` against the dreamed day's + stage day's sessions (and any cited session ids)."""
+    if prop.get("action") == "trim":
+        why = (prop.get("trim") or {}).get("reason") or "mechanical trim"
+        return {"evidence_status": "grounded", "detail": f"mechanical trim: {why}", "matches": []}
     if prop.get("kind") == "user_fact" or prop.get("action") == "append":
         ev = prop.get("session_evidence") or []
         if ev:
@@ -387,13 +465,19 @@ def _apply_locked(home, cfg, root, stage, prop, proposal_id, target, keep, retir
         return _refuse_logged(stage, proposal_id, actor, f"stale proposal: {why}", dry_run, file=str(target),
                               sha_now=sha256(text), sha_at_propose=prop.get("file_sha256"))
     d = (today or date.today()).isoformat()
-    is_append = prop.get("action") == "append" or prop.get("kind") == "user_fact"
+    is_replace = prop.get("action") == "replace"
+    is_trim = prop.get("action") == "trim"
+    is_append = (prop.get("action") == "append" or prop.get("kind") == "user_fact") and not (is_replace or is_trim)
     if is_append:
         dup = append_duplicate({**prop, "proposal_id": proposal_id}, keep, text)
         if dup:
             return _refuse_logged(stage, proposal_id, actor, f"duplicate: {dup}", dry_run, file=str(target))
     try:
-        if is_append:
+        if is_replace:
+            new_text, changes, markers = plan_replace(text, prop, proposal_id, d, _char_limit(home, cfg, target))
+        elif is_trim:
+            new_text, changes, markers = plan_trim(text, prop)
+        elif is_append:
             line = prop.get("proposed_line") or keep
             new_text, changes, markers = plan_append(text, line, evidence, proposal_id, d)
         else:
@@ -430,7 +514,13 @@ def _apply_locked(home, cfg, root, stage, prop, proposal_id, target, keep, retir
     try:
         _write_atomic(target, new_text)
         after = target.read_text(encoding="utf-8")
-        if is_append:
+        if is_replace:
+            if sha256(after) != res.sha_after or (prop.get("proposed_line") or "") not in after:
+                raise ApplyRefused("post-write verify failed")
+        elif is_trim:
+            if sha256(after) != res.sha_after or len(after) >= len(text):
+                raise ApplyRefused("post-write verify failed")
+        elif is_append:
             still = []
             if sha256(after) != res.sha_after or (prop.get("proposed_line") or keep) not in after:
                 raise ApplyRefused("post-write verify failed")
@@ -445,7 +535,9 @@ def _apply_locked(home, cfg, root, stage, prop, proposal_id, target, keep, retir
         _write_atomic(target, text) if target.exists() else target.write_text(text, encoding="utf-8")
         return ApplyResult(False, "refused", f"{e}; snapshot restored")
     res.status, res.message, res.receipt_id, res.snapshot = "applied", \
-        f"applied {len(changes)} line(s), {len(markers)} SUPERSEDED marker(s)", rid, str(snap)
+        (f"replaced {len(changes)} line(s) with the newer fact" if is_replace else
+         f"trimmed {len(changes)} line(s), {len(text) - len(new_text)} chars saved" if is_trim else
+         f"applied {len(changes)} line(s), {len(markers)} SUPERSEDED marker(s)"), rid, str(snap)
     receipt = {"receipt_id": rid, "proposal_id": proposal_id, "stage": str(stage), "label": prop["label"],
                "retired": retired, "keep": keep, "evidence": evidence, "actor": actor,
                "speaker": prop.get("speaker"), "file": str(target), "snapshot": str(snap),
@@ -476,7 +568,7 @@ def _shift_after_sibling(prop: Dict[str, Any], first_line: int, n_markers: int,
     does not match this write, returns None so the normal stale check refuses.
     """
     new_sha = sha256(new_text)
-    if prop.get("action") == "append" or prop.get("kind") == "user_fact":
+    if prop.get("action") in ("append", "replace", "trim") or prop.get("kind") in ("user_fact", "memory_trim"):
         out = dict(prop)
         out["file_sha256"] = new_sha
         return out

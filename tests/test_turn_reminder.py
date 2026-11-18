@@ -85,7 +85,7 @@ def test_manifest_lists_registered_tools_and_prompt(monkeypatch):
     assert manifest["provides_hooks"] == ["pre_llm_call", "on_session_open"]
     assert set(manifest["provides_hooks"]) == set(ctx.hooks)
     assert manifest.get("python_dependencies") in ([], None)
-    assert manifest["version"] == "0.8.9"
+    assert manifest["version"] == "0.8.10"
     prompt = ctx.prompts["dream-cycle.review"]
     assert "dream_cycle_review_status" in prompt
     assert "dream_cycle_snooze" in prompt

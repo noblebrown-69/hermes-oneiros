@@ -20,11 +20,11 @@ It never rewrites memory. It never calls a model. It's a deterministic regex
 pass with a lock, a kill switch, and a dated paper trail.
 
 This repository is the Oneiros Dream Cycle plugin only (catalog name `oneiros`,
-plugin id `dream-cycle`, version 0.8.9). Distinct from the community plugin
+plugin id `dream-cycle`, version 0.8.10). Distinct from the community plugin
 `hermes-dreaming`.
 
 The official catalog entry is `plugin-catalog/oneiros.yaml` in
-NousResearch/hermes-agent (name `oneiros`, version 0.8.9).
+NousResearch/hermes-agent (name `oneiros`, version 0.8.10).
 `catalog/dream-cycle.yaml` in this repo is a stale draft, not that entry.
 
 ## Before / after
@@ -102,7 +102,11 @@ Same-place trip dates collapse: an explicit itinerary supersedes a relative
 If a user says "don't save this", "off the record", "forget I said this", or a
 similar directive, Dream Cycle skips that exchange (the user message and the
 following bot turn). If the phrase is in the first user message of a session,
-or names "this whole conversation", the whole session is skipped. User-fact
+or names "this whole conversation", the **stretch** it is in is skipped: the
+run of messages with no gap longer than six hours, ending early at an explicit
+"back on the record". A months-long chat is many stretches; only the marked one
+is skipped, never the whole session (v0.8.10). Only what the user typed is
+scanned: pasted pages and `--- Attached Context ---` blocks never trigger. User-fact
 extraction and session corroboration both honor the skip. The status screen
 and the review ledger record skip counts and message hashes only — never the
 message text. Quoted questions about the feature, fenced code, and
@@ -266,6 +270,26 @@ the plugin gets a generic install message.
 `scripts/scrub-check.sh` checks generic secret and home-path patterns only.
 Extra name patterns belong in gitignored `scripts/scrub-local.txt` (one
 extended regex per line). The published script does not list them.
+
+### Long chats, supersede, backfill, trims (v0.8.10)
+
+- **Per-session cursor.** `plugin-data/dream-cycle/cursors.json` records the last
+  message id read per session; each night reads only what is new
+  (`user_facts.use_cursor`). Every staged fact carries its message time
+  (`asserted_at`, `session_evidence[].ts`).
+- **Newest evidence wins.** Facts have a slot (a person, a trip, job-search status,
+  where you live / work, weight) and a value. A newer, different value becomes a
+  `replace` proposal that shows the old line and the new one with both dates; an
+  older chat never overwrites a newer line; duplicates and facts whose date has
+  passed are dropped. `MEASURE` (weight) is opt-in via `user_facts.categories`.
+- **`dream-cycle backfill --since YYYY-MM-DD`.** Reads old chats oldest-first in
+  day-sized chunks, niced, resumable (`backfill-state.json`), stage-only. It
+  refuses to run 01:30-03:30 local or while oda-llama / a Yukan or Arc render is
+  busy (`backfill.*` in config). `--status`, `--dry-run`, `--restart`, `--max-chunks`,
+  `--wait-idle MINUTES`. CLI only; no chat tool.
+- **Trims.** When MEMORY.md / USER.md is over its char limit Dream Cycle proposes
+  removing expired dated lines and exact duplicate lines (`action: trim`). Nothing
+  is deleted until you accept and apply; the snapshot keeps the text.
 
 ### Apply across nights, refused rows, reminders (v0.8.9)
 
