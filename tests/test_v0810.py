@@ -510,3 +510,27 @@ def test_pasted_page_is_not_mined_for_facts():
     typed = extract_from_text("Alex is my sibling.\n\n--- Attached Context ---\nCam is my brother.",
                               ref_date=date(2000, 1, 1), timestamp=_ts(2026, 11, 5))
     assert [f.slot for f in typed] == ["person:alex"]
+
+
+def test_sigterm_flag_saves_progress_stages_and_stops(home):
+    from dream_cycle import backfill as bf
+    _mem(home, "USER.md", "# user\n")
+    _db(home, [("s", "user", "Alex is my sibling.", _ts(2026, 10, 1)),
+               ("s", "user", "Riley is my sister.", _ts(2026, 10, 9))])
+    real = bf._next_chunk
+    calls = {"n": 0}
+
+    def once_then_term(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            bf.STOP["flag"] = True  # what the SIGTERM handler does
+        return real(*a, **k)
+    bf._next_chunk = once_then_term
+    try:
+        r = _bf(home, since=date(2026, 9, 1))
+    finally:
+        bf._next_chunk = real
+        bf.STOP["flag"] = False
+    assert r["status"] == "paused" and "terminated" in r["paused_because"] and r["chunks"] == 1
+    assert r["stage"]["staged"] and r["stage"]["append"] == 1  # what was read is staged, not lost
+    assert load_state(home)["pos"]["ts"] == _ts(2026, 10, 1)
