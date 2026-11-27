@@ -10,8 +10,9 @@ ever applied here, and no model is called.
 Safety rails:
   * never runs inside the quiet window (default 01:30-03:30 local), and stops
     cleanly (resumable) if the window opens mid-run;
-  * never runs while ``oda-llama`` is busy (``/slots`` is processing) or a Yukan /
-    Arc render process is up; checked before every chunk;
+  * when configured, never runs while a local inference server is busy
+    (``/slots`` is processing) or a user-supplied process pattern matches;
+    checked before every chunk;
   * ``nice`` 19 and idle I/O class, a pause between chunks;
   * resumable: ``backfill-state.json`` records the (timestamp, id) position, so a
     killed run continues where it stopped. ``--restart`` starts over.
@@ -62,7 +63,7 @@ def _llama_busy(url: str) -> Optional[str]:
     except Exception:
         return None  # not reachable / slots endpoint off: nothing to wait for
     if isinstance(slots, list) and any(isinstance(s, dict) and s.get("is_processing") for s in slots):
-        return "oda-llama is processing a request"
+        return "local inference server is processing a request"
     return None
 
 
@@ -90,7 +91,11 @@ def guard_reason(cfg: Dict[str, Any], *, now: Optional[datetime] = None,
     if in_quiet_window(now, bf["quiet_start"], bf["quiet_end"]):
         return f"quiet window {bf['quiet_start']}-{bf['quiet_end']} (nightly jobs)"
     if bf.get("check_busy", True):
-        return llama_probe(bf["llama_url"]) or process_probe(bf["busy_process_patterns"])
+        if bf.get("llama_url"):
+            reason = llama_probe(bf["llama_url"])
+            if reason:
+                return reason
+        return process_probe(bf["busy_process_patterns"])
     return None
 
 

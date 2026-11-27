@@ -350,10 +350,17 @@ def test_quiet_window_and_guards():
     cfg = validate_config(default_config())
     assert "quiet window" in guard_reason(cfg, now=datetime(2026, 11, 18, 2, 0))
     assert guard_reason(cfg, now=_noon(), llama_probe=lambda u: None, process_probe=lambda p: None) is None
-    assert "oda-llama" in guard_reason(cfg, now=_noon(), llama_probe=lambda u: "oda-llama is processing a request",
+    cfg["backfill"]["llama_url"] = "http://127.0.0.1:8080"
+    assert "local inference server" in guard_reason(cfg, now=_noon(), llama_probe=lambda u: "local inference server is processing a request",
                                        process_probe=lambda p: None)
     assert "render" in guard_reason(cfg, now=_noon(), llama_probe=lambda u: None,
                                     process_probe=lambda p: "a render job is running (x)")
+
+
+def test_backfill_public_defaults_are_generic():
+    bf = validate_config(default_config())["backfill"]
+    assert bf["llama_url"] == ""
+    assert bf["busy_process_patterns"] == []
 
 
 def test_backfill_config_is_validated():
@@ -383,8 +390,9 @@ def test_backfill_will_not_run_in_the_quiet_window_or_while_busy(home):
     r = _bf(home, since=date(2026, 9, 1), config=cfg, now_fn=lambda: datetime(2026, 11, 18, 2, 0))
     assert r["status"] == "paused" and "quiet window" in r["paused_because"] and r["chunks"] == 0
     cfg["backfill"]["check_busy"] = True
-    r = _bf(home, since=date(2026, 9, 1), config=cfg, llama_probe=lambda u: "oda-llama is processing a request")
-    assert r["status"] == "paused" and "oda-llama" in r["paused_because"] and r["chunks"] == 0
+    cfg["backfill"]["llama_url"] = "http://127.0.0.1:8080"
+    r = _bf(home, since=date(2026, 9, 1), config=cfg, llama_probe=lambda u: "local inference server is processing a request")
+    assert r["status"] == "paused" and "local inference server" in r["paused_because"] and r["chunks"] == 0
     r = _bf(home, since=date(2026, 9, 1), config=cfg)
     assert r["status"] == "complete" and r["chunks"] == 1
 

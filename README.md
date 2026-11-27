@@ -284,8 +284,10 @@ extended regex per line). The published script does not list them.
   passed are dropped. `MEASURE` (weight) is opt-in via `user_facts.categories`.
 - **`dream-cycle backfill --since YYYY-MM-DD`.** Reads old chats oldest-first in
   day-sized chunks, niced, resumable (`backfill-state.json`), stage-only. It
-  refuses to run 01:30-03:30 local or while oda-llama / a Yukan or Arc render is
-  busy (`backfill.*` in config). `--status`, `--dry-run`, `--restart`, `--max-chunks`,
+  refuses to run 01:30-03:30 local, and — when configured — while a local
+  inference server is busy (`backfill.llama_url`, loopback `/slots`) or a
+  user-supplied process pattern matches (`backfill.busy_process_patterns`).
+  Public defaults leave both unset. `--status`, `--dry-run`, `--restart`, `--max-chunks`,
   `--wait-idle MINUTES`. CLI only; no chat tool.
 - **Trims.** When MEMORY.md / USER.md is over its char limit Dream Cycle proposes
   removing expired dated lines and exact duplicate lines (`action: trim`). Nothing

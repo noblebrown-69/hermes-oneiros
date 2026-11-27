@@ -68,7 +68,7 @@ def _setup_cli(parser) -> None:
     b.add_argument("--restart", action="store_true", help="forget saved progress and start again")
     b.add_argument("--status", action="store_true", help="show saved progress and exit")
     b.add_argument("--wait-idle", type=int, default=0, metavar="MINUTES",
-                   help="if paused (quiet window or oda-llama busy), re-check every minute for up to MINUTES")
+                   help="if paused (quiet window or a configured busy check), re-check every minute for up to MINUTES")
     b.add_argument("--samples", type=int, default=6, help="how many staged proposals to print")
     sub.add_parser("receipts", help="List apply receipts")
     sub.add_parser("review-status", help="Live pending-review counts and dashboard link (no send)")

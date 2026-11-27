@@ -73,8 +73,8 @@ DEFAULT: Dict[str, Any] = {
         "quiet_start": "01:30",
         "quiet_end": "03:30",
         "check_busy": True,
-        "llama_url": "http://127.0.0.1:8089",
-        "busy_process_patterns": [r"\.hermes/yukan2?/", r"arc[-_ ]?render|render[-_ ]?arc"],
+        "llama_url": "",
+        "busy_process_patterns": [],
     },
     "session_corroboration": {
         "enabled": False,
@@ -203,8 +203,8 @@ def _validate_profile_allowlist(raw: Any) -> list:
 def _validate_backfill(raw: Any) -> Dict[str, Any]:
     base = {"chunk_rows": 400, "pause_s": 0.5, "nice": 19, "max_proposals": 60,
             "quiet_start": "01:30", "quiet_end": "03:30", "check_busy": True,
-            "llama_url": "http://127.0.0.1:8089",
-            "busy_process_patterns": [r"\.hermes/yukan2?/", r"arc[-_ ]?render|render[-_ ]?arc"]}
+            "llama_url": "",
+            "busy_process_patterns": []}
     if raw is None:
         raw = {}
     if not isinstance(raw, dict):
@@ -231,8 +231,10 @@ def _validate_backfill(raw: Any) -> Dict[str, Any]:
             re.compile(x)
         except re.error as e:
             raise ConfigError(f"backfill.busy_process_patterns: bad regex {x!r}: {e}") from None
-    if not str(bf["llama_url"]).startswith(("http://127.0.0.1", "http://localhost")):
+    url = str(bf.get("llama_url") or "").strip()
+    if url and not url.startswith(("http://127.0.0.1", "http://localhost")):
         raise ConfigError("backfill.llama_url must be a loopback http URL")
+    bf["llama_url"] = url
     return bf
 
 
