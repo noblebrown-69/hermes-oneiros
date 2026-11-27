@@ -73,3 +73,15 @@ review_reminder:
   cooldown_hours: 24
   snooze_days: 7
   dashboard_base_url: ""
+
+# v0.8.10 — optional busy guards for `dream-cycle backfill` (CLI only).
+# Leave llama_url empty and busy_process_patterns empty unless you want the
+# backfill to wait on a loopback inference server (/slots) or on local
+# processes whose command lines match these regexes.
+backfill:
+  quiet_start: "01:30"
+  quiet_end: "03:30"
+  check_busy: true
+  llama_url: ""
+  busy_process_patterns: []
+

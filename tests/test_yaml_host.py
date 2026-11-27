@@ -13,7 +13,7 @@ from dream_cycle.user_facts import char_limits_from_home
 def test_runtime_sources_do_not_import_pyyaml():
     root = Path(__file__).resolve().parents[1]
     for path in root.rglob("*.py"):
-        if "tests" in path.parts or ".git" in path.parts:
+        if any(part in path.parts for part in ("tests", ".git", ".venv", "site-packages", "__pycache__")):
             continue
         text = path.read_text(encoding="utf-8")
         assert "import yaml" not in text, path
