@@ -14,15 +14,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
-
-router = APIRouter()
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
+from dream_cycle.build_info import BUILD  # noqa: E402
 from dream_cycle.apply import (  # noqa: E402
     apply_accepted, apply_accepted_all_nights, apply_proposal, list_receipts, rollback,
 )
@@ -43,6 +42,22 @@ from dream_cycle.review import (  # noqa: E402
     undecided,
 )
 from dream_cycle.status import status as dc_status  # noqa: E402
+
+BUILD_HEADER = "X-Oneiros-Build"
+
+
+def _stamp_build(response: Response) -> None:
+    """Every answer says which Oneiros build produced it (see dream_cycle/build_info.py)."""
+    response.headers[BUILD_HEADER] = BUILD
+
+
+# Router-level dependency: set before any route is registered below.
+router = APIRouter(dependencies=[Depends(_stamp_build)])
+
+
+def _http_error(status: int, detail: str) -> HTTPException:
+    return HTTPException(status_code=status, detail=detail, headers={BUILD_HEADER: BUILD})
+
 
 _SAFE_USER = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 _SAFE_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -75,13 +90,13 @@ def _home(profile: Optional[str] = None) -> Path:
     try:
         return resolve_profile_home(profile)
     except InvalidProfileName:
-        raise HTTPException(status_code=400, detail="invalid profile")
+        raise _http_error(400, "invalid profile")
     except UnknownProfile as exc:
         # Aliases for the process home must never 404, even if a resolver
         # miss-classifies them on a Docker/custom home.
         if (profile or "").strip().casefold() in ("", "current", "default"):
             return active_hermes_home()
-        raise HTTPException(status_code=404, detail=f"unknown profile {exc.name}")
+        raise _http_error(404, f"unknown profile {exc.name}")
 
 
 def _valid_profile_names() -> set:
@@ -308,6 +323,7 @@ def overview(profile: Optional[str] = None) -> Dict[str, Any]:
         "installed": installed,
         "oneiros_target_profile": allowed,
         "version": _version(),
+        "build": BUILD,
         "suite": "Oneiros Dream Cycle",
         "tagline": "Your agent sleeps on it.",
     }
