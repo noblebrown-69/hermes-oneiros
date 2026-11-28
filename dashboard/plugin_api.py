@@ -66,12 +66,21 @@ def _home(profile: Optional[str] = None) -> Path:
     ``default`` is the Hermes root, not ``profiles/default``. See
     ``dream_cycle.profile_home.resolve_profile_home``.
     """
-    from dream_cycle.profile_home import InvalidProfileName, UnknownProfile, resolve_profile_home
+    from dream_cycle.profile_home import (
+        InvalidProfileName,
+        UnknownProfile,
+        active_hermes_home,
+        resolve_profile_home,
+    )
     try:
         return resolve_profile_home(profile)
     except InvalidProfileName:
         raise HTTPException(status_code=400, detail="invalid profile")
     except UnknownProfile as exc:
+        # Aliases for the process home must never 404, even if a resolver
+        # miss-classifies them on a Docker/custom home.
+        if (profile or "").strip().casefold() in ("", "current", "default"):
+            return active_hermes_home()
         raise HTTPException(status_code=404, detail=f"unknown profile {exc.name}")
 
 

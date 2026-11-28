@@ -16,9 +16,14 @@
   var API = "/api/plugins/dream-cycle";
 
   // --- page query helpers (tested in tests/test_page_query.py) ---
+  // Profile handling matches Membrane (dashboard/dist/index.js withProfile):
+  // SDK.fetchJSON(withProfile(path)), and no profile query when the page has
+  // none. Oneiros also omits the aliases default/current (reminder deep links
+  // use /oneiros?profile=default) and can add ?day=.
   function isNamedProfile(name) {
     name = String(name || "").trim();
-    return name !== "" && name.toLowerCase() !== "default";
+    var lower = name.toLowerCase();
+    return name !== "" && lower !== "default" && lower !== "current";
   }
 
   function pageParams(search) {
@@ -33,28 +38,18 @@
     };
   }
 
-  function withPageQuery(path, search) {
-    // Host convention: omit ?profile= for the root/default profile.
-    // _is_current_profile (web_server_profiles.py) treats only empty/"current"
-    // as the dashboard's own profile; "default" is resolved as a named dir.
-    // Named profiles keep ?profile=<name>.
-    var p = pageParams(search);
-    var extra = [];
-    if (isNamedProfile(p.profile)) extra.push("profile=" + encodeURIComponent(p.profile));
-    if (p.day && path.indexOf("day=") < 0) extra.push("day=" + encodeURIComponent(p.day));
-    if (!extra.length) return path;
-    return path + (path.indexOf("?") >= 0 ? "&" : "?") + extra.join("&");
+  function withProfile(path, search) {
+    // Same helper as Membrane: append ?profile= only for a named profile.
+    var profile = pageParams(search).profile;
+    if (!isNamedProfile(profile)) return path;
+    return path + (path.indexOf("?") >= 0 ? "&" : "?") + "profile=" + encodeURIComponent(profile);
   }
 
-  function pluginApiUrl(path, search) {
-    // SDK.fetchJSON (web/src/lib/api.ts withManagementProfile) appends
-    // ?profile=<management scope> to /api/plugins/ when the URL has no
-    // profile=. That scope is often "default", which the host plugin
-    // dependency does not treat as current. Stamp the host alias "current"
-    // so the SDK will not rewrite it to "default".
-    var url = withPageQuery(path, search);
-    if (url.indexOf("profile=") < 0) {
-      url += (url.indexOf("?") >= 0 ? "&" : "?") + "profile=current";
+  function withPageQuery(path, search) {
+    var p = pageParams(search);
+    var url = withProfile(path, search);
+    if (p.day && url.indexOf("day=") < 0) {
+      url += (url.indexOf("?") >= 0 ? "&" : "?") + "day=" + encodeURIComponent(p.day);
     }
     return url;
   }
@@ -165,10 +160,10 @@
     var refresh = useCallback(function () {
       setLoading(true); setErr(null);
       return Promise.all([
-        fetchJSON(pluginApiUrl(API + "/overview")),
-        fetchJSON(pluginApiUrl(API + "/proposals")),
-        fetchJSON(pluginApiUrl(API + "/receipts")),
-        fetchJSON(pluginApiUrl(API + "/reminder")),
+        fetchJSON(withPageQuery(API + "/overview")),
+        fetchJSON(withPageQuery(API + "/proposals")),
+        fetchJSON(withPageQuery(API + "/receipts")),
+        fetchJSON(withPageQuery(API + "/reminder")),
       ]).then(function (arr) {
         setOverview(arr[0]); setProposals(arr[1]); setReceipts(arr[2]); setReminder(arr[3]);
       }).catch(function (e) {
@@ -180,7 +175,7 @@
 
     function post(path, body, okMsg) {
       setBusy(path);
-      return fetchJSON(pluginApiUrl(API + path), {
+      return fetchJSON(withPageQuery(API + path), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body || {}),
@@ -256,7 +251,7 @@
       var pending = pendingRows();
       if (!pending.length) { showToast("nothing pending to accept", "error"); return; }
       setBusy("/review/accept-all");
-      fetchJSON(pluginApiUrl(API + "/review/accept-all"), {
+      fetchJSON(withPageQuery(API + "/review/accept-all"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -281,7 +276,7 @@
       if (!undoBatch) return;
       var batch = undoBatch;
       setBusy("/review/undo-batch");
-      fetchJSON(pluginApiUrl(API + "/review/undo-batch"), {
+      fetchJSON(withPageQuery(API + "/review/undo-batch"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ batch_id: batch.batch_id, day: batch.day }),
