@@ -15,24 +15,50 @@
   var fetchJSON = SDK.fetchJSON;
   var API = "/api/plugins/dream-cycle";
 
-  function pageParams() {
+  // --- page query helpers (tested in tests/test_page_query.py) ---
+  function isNamedProfile(name) {
+    name = String(name || "").trim();
+    return name !== "" && name.toLowerCase() !== "default";
+  }
+
+  function pageParams(search) {
     var params;
-    try { params = new URLSearchParams(window.location.search || ""); }
-    catch (e) { params = new URLSearchParams(); }
+    try {
+      var raw = (search != null) ? search : ((typeof window !== "undefined" && window.location && window.location.search) || "");
+      params = new URLSearchParams(raw);
+    } catch (e) { params = new URLSearchParams(); }
     return {
       profile: (params.get("profile") || "").trim(),
       day: (params.get("day") || "").trim()
     };
   }
 
-  function withPageQuery(path) {
-    var p = pageParams();
+  function withPageQuery(path, search) {
+    // Host convention: omit ?profile= for the root/default profile.
+    // _is_current_profile (web_server_profiles.py) treats only empty/"current"
+    // as the dashboard's own profile; "default" is resolved as a named dir.
+    // Named profiles keep ?profile=<name>.
+    var p = pageParams(search);
     var extra = [];
-    if (p.profile) extra.push("profile=" + encodeURIComponent(p.profile));
+    if (isNamedProfile(p.profile)) extra.push("profile=" + encodeURIComponent(p.profile));
     if (p.day && path.indexOf("day=") < 0) extra.push("day=" + encodeURIComponent(p.day));
     if (!extra.length) return path;
     return path + (path.indexOf("?") >= 0 ? "&" : "?") + extra.join("&");
   }
+
+  function pluginApiUrl(path, search) {
+    // SDK.fetchJSON (web/src/lib/api.ts withManagementProfile) appends
+    // ?profile=<management scope> to /api/plugins/ when the URL has no
+    // profile=. That scope is often "default", which the host plugin
+    // dependency does not treat as current. Stamp the host alias "current"
+    // so the SDK will not rewrite it to "default".
+    var url = withPageQuery(path, search);
+    if (url.indexOf("profile=") < 0) {
+      url += (url.indexOf("?") >= 0 ? "&" : "?") + "profile=current";
+    }
+    return url;
+  }
+  // --- end page query helpers ---
 
   function el(type, props) {
     var kids = Array.prototype.slice.call(arguments, 2);
@@ -139,10 +165,10 @@
     var refresh = useCallback(function () {
       setLoading(true); setErr(null);
       return Promise.all([
-        fetchJSON(withPageQuery(API + "/overview")),
-        fetchJSON(withPageQuery(API + "/proposals")),
-        fetchJSON(withPageQuery(API + "/receipts")),
-        fetchJSON(withPageQuery(API + "/reminder")),
+        fetchJSON(pluginApiUrl(API + "/overview")),
+        fetchJSON(pluginApiUrl(API + "/proposals")),
+        fetchJSON(pluginApiUrl(API + "/receipts")),
+        fetchJSON(pluginApiUrl(API + "/reminder")),
       ]).then(function (arr) {
         setOverview(arr[0]); setProposals(arr[1]); setReceipts(arr[2]); setReminder(arr[3]);
       }).catch(function (e) {
@@ -154,7 +180,7 @@
 
     function post(path, body, okMsg) {
       setBusy(path);
-      return fetchJSON(withPageQuery(API + path), {
+      return fetchJSON(pluginApiUrl(API + path), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body || {}),
@@ -230,7 +256,7 @@
       var pending = pendingRows();
       if (!pending.length) { showToast("nothing pending to accept", "error"); return; }
       setBusy("/review/accept-all");
-      fetchJSON(withPageQuery(API + "/review/accept-all"), {
+      fetchJSON(pluginApiUrl(API + "/review/accept-all"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -255,7 +281,7 @@
       if (!undoBatch) return;
       var batch = undoBatch;
       setBusy("/review/undo-batch");
-      fetchJSON(withPageQuery(API + "/review/undo-batch"), {
+      fetchJSON(pluginApiUrl(API + "/review/undo-batch"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ batch_id: batch.batch_id, day: batch.day }),
@@ -303,7 +329,7 @@
     function applyBody(scope, dry) {
       var body = { accepted: true, dry_run: !!dry };
       var pg = pageParams();
-      if (pg.profile) body.profile = pg.profile;
+      if (isNamedProfile(pg.profile)) body.profile = pg.profile;
       if (scope && scope.ids && scope.ids.length) {
         body.proposal_ids = scope.ids;
         if (scope.day) body.day = scope.day;
