@@ -14,12 +14,19 @@
   var Toast = C.Toast;
   var fetchJSON = SDK.fetchJSON;
   var API = "/api/plugins/dream-cycle";
+  // Stamped by scripts/stamp_build.py: <plugin version>+<short git sha>. The backend reports its own
+  // in overview.build and an X-Oneiros-Build header; the two must match (see the page meta line).
+  var BUILD = "0.8.11+unstamped";
+  try {
+    window.__ONEIROS_BUILD__ = { page: BUILD, backend: null };
+    if (typeof console !== "undefined" && console.info) console.info("[Oneiros] dashboard page build " + BUILD);
+  } catch (e) { /* console/window unavailable: the marker is informational */ }
 
   // --- page query helpers (tested in tests/test_page_query.py) ---
-  // Profile handling matches Membrane (dashboard/dist/index.js withProfile):
-  // SDK.fetchJSON(withProfile(path)), and no profile query when the page has
-  // none. Oneiros also omits the aliases default/current (reminder deep links
-  // use /oneiros?profile=default) and can add ?day=.
+  // Profile handling follows Membrane's withProfile: no profile query unless the page names a
+  // profile, and Oneiros also treats the aliases default/current (reminder deep links use
+  // /oneiros?profile=default) as "no profile". It can add ?day=. See the request helpers below
+  // for why the root profile must not go through SDK.fetchJSON.
   function isNamedProfile(name) {
     name = String(name || "").trim();
     var lower = name.toLowerCase();
@@ -54,6 +61,60 @@
     return url;
   }
   // --- end page query helpers ---
+
+  // --- request helpers (tested in tests/test_page_query.py) ---
+  // SDK.fetchJSON and SDK.authedFetch append ?profile=<management scope> to every /api/plugins/ URL
+  // that has no profile= of its own (hermes web/src/lib/api.ts withManagementProfile), and on a stock
+  // single-profile host that scope is "default". A root-profile call therefore cannot stay profile-free
+  // through the SDK. It goes out with plain fetch instead, carrying what the SDK attaches itself: the
+  // X-Hermes-Session-Token header, same-origin cookies (gated mode) and the dashboard base path. A call
+  // that names a profile keeps SDK.fetchJSON with its explicit ?profile=; a 401 is handed back to the
+  // SDK, which owns the login redirect and the stale-token reload.
+  function basePath() {
+    var raw = String((typeof window !== "undefined" && window.__HERMES_BASE_PATH__) || "");
+    if (!raw) return "";
+    if (raw.charAt(0) !== "/") raw = "/" + raw;
+    return raw.replace(/\/+$/, "");
+  }
+
+  function errorFromResponse(res, text) {
+    var msg = text;
+    try {
+      var j = JSON.parse(text);
+      if (j && j.detail != null) msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
+    } catch (e) { /* not JSON: keep the raw text */ }
+    var err = new Error(res.status + ": " + (msg || res.statusText || "request failed"));
+    err.status = res.status;
+    return err;
+  }
+
+  function plainFetchJSON(url, init) {
+    if (typeof window === "undefined" || typeof window.fetch !== "function" || typeof Headers !== "function") {
+      return fetchJSON(url, init);
+    }
+    var headers = new Headers((init && init.headers) || undefined);
+    var token = window.__HERMES_SESSION_TOKEN__;
+    if (token && !headers.has("X-Hermes-Session-Token")) headers.set("X-Hermes-Session-Token", token);
+    var opts = Object.assign({}, init || {}, {
+      headers: headers,
+      credentials: (init && init.credentials) || "include",
+      mode: "same-origin"
+    });
+    return window.fetch(basePath() + url, opts).then(function (res) {
+      if (res.status === 401) return fetchJSON(url, init);
+      if (!res.ok) {
+        return res.text().then(function (text) { throw errorFromResponse(res, text); });
+      }
+      return res.json();
+    });
+  }
+
+  function request(url, init) {
+    // withPageQuery put profile= on the URL only for a named profile; everything else is the root.
+    if (url.indexOf("profile=") >= 0) return fetchJSON(url, init);
+    return plainFetchJSON(url, init);
+  }
+  // --- end request helpers ---
 
   function el(type, props) {
     var kids = Array.prototype.slice.call(arguments, 2);
@@ -160,10 +221,10 @@
     var refresh = useCallback(function () {
       setLoading(true); setErr(null);
       return Promise.all([
-        fetchJSON(withPageQuery(API + "/overview")),
-        fetchJSON(withPageQuery(API + "/proposals")),
-        fetchJSON(withPageQuery(API + "/receipts")),
-        fetchJSON(withPageQuery(API + "/reminder")),
+        request(withPageQuery(API + "/overview")),
+        request(withPageQuery(API + "/proposals")),
+        request(withPageQuery(API + "/receipts")),
+        request(withPageQuery(API + "/reminder")),
       ]).then(function (arr) {
         setOverview(arr[0]); setProposals(arr[1]); setReceipts(arr[2]); setReminder(arr[3]);
       }).catch(function (e) {
@@ -175,7 +236,7 @@
 
     function post(path, body, okMsg) {
       setBusy(path);
-      return fetchJSON(withPageQuery(API + path), {
+      return request(withPageQuery(API + path), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body || {}),
@@ -251,7 +312,7 @@
       var pending = pendingRows();
       if (!pending.length) { showToast("nothing pending to accept", "error"); return; }
       setBusy("/review/accept-all");
-      fetchJSON(withPageQuery(API + "/review/accept-all"), {
+      request(withPageQuery(API + "/review/accept-all"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -276,7 +337,7 @@
       if (!undoBatch) return;
       var batch = undoBatch;
       setBusy("/review/undo-batch");
-      fetchJSON(withPageQuery(API + "/review/undo-batch"), {
+      request(withPageQuery(API + "/review/undo-batch"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ batch_id: batch.batch_id, day: batch.day }),
@@ -415,15 +476,31 @@
 
     var snoozedUntil = reminder && reminder.snoozed_until;
     var linked = pageParams();
+    var backendBuild = (overview && overview.build) || "";
+    var buildMismatch = backendBuild !== BUILD;
+    try {
+      var seen = window.__ONEIROS_BUILD__;
+      if (seen) seen.backend = backendBuild || null;
+      if (buildMismatch && seen && !seen.warned && typeof console !== "undefined" && console.warn) {
+        seen.warned = true;
+        console.warn("[Oneiros] page build " + BUILD + " but backend build " + (backendBuild || "unknown (pre-0.8.11 code)") +
+          ": the dashboard's plugin host is running old backend code; restart the dashboard process.");
+      }
+    } catch (e) { /* informational */ }
     return el("div", {
       className: "oneiros-page",
       "data-pending": String(pendingCount),
       "data-profile": linked.profile || (overview && overview.profile) || "",
+      "data-build": BUILD,
+      "data-backend-build": backendBuild,
       "data-day": (proposals && proposals.day) || linked.day || "",
     },
       el("div", { className: "oneiros-live", role: "status", "aria-live": "polite" },
         toast ? toast.message : ""),
       toast ? el(Toast, { message: toast.message, type: toast.type }) : null,
+      buildMismatch ? el("p", { className: "oneiros-warn", role: "alert" },
+        "Page build " + BUILD + " is talking to backend build " + (backendBuild || "unknown (older than 0.8.11)") +
+        ". The dashboard is still running old Oneiros backend code; restart the dashboard process to load the new files.") : null,
 
       el("header", { className: "oneiros-header" },
         el("div", { className: "oneiros-brand" },
@@ -436,6 +513,7 @@
             el("p", { className: "oneiros-meta" },
               "profile ", el("code", null, overview.profile),
               " · v", overview.version,
+              " · build ", overview.build || "unknown (old backend)",
               proposals && proposals.day ? " · night of " + proposals.day : "",
               snoozedUntil && reminder.snooze_active ? " · reminders snoozed until " + snoozedUntil : ""))),
         el("div", { className: "oneiros-actions" },
