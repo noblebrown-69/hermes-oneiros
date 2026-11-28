@@ -16,7 +16,7 @@
   var API = "/api/plugins/dream-cycle";
   // Stamped by scripts/stamp_build.py: <plugin version>+<short git sha>. The backend reports its own
   // in overview.build and an X-Oneiros-Build header; the two must match (see the page meta line).
-  var BUILD = "0.8.11+unstamped";
+  var BUILD = "0.8.11+0a8acec";
   try {
     window.__ONEIROS_BUILD__ = { page: BUILD, backend: null };
     if (typeof console !== "undefined" && console.info) console.info("[Oneiros] dashboard page build " + BUILD);
