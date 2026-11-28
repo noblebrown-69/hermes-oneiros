@@ -26,8 +26,8 @@ def warm_session_caches(*, session_id: str = "", platform: str = "", reason: str
     try:
         if home is None:
             try:
-                from hermes_constants import get_hermes_home
-                home = Path(get_hermes_home())
+                from .profile_home import active_hermes_home
+                home = active_hermes_home()
             except Exception:
                 import os
                 home = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))

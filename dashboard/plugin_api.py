@@ -45,7 +45,6 @@ from dream_cycle.review import (  # noqa: E402
 from dream_cycle.status import status as dc_status  # noqa: E402
 
 _SAFE_USER = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
-_SAFE_PROFILE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _SAFE_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SAFE_PID = re.compile(r"^[a-f0-9]{8,16}$")
 _SAFE_RECEIPT = re.compile(r"^[A-Za-z0-9._:-]{8,96}$")
@@ -62,36 +61,28 @@ def _pick(body_value: Optional[str], query_value: Optional[str]) -> Optional[str
 
 
 def _home(profile: Optional[str] = None) -> Path:
-    """Active profile. A deep-link ``profile`` query selects that profile directory."""
-    name = (profile or "").strip()
-    if not name:
-        from hermes_constants import get_hermes_home
-        return Path(get_hermes_home())
-    if not _SAFE_PROFILE.match(name):
+    """Active profile. A deep-link ``profile`` query selects that profile home.
+
+    ``default`` is the Hermes root, not ``profiles/default``. See
+    ``dream_cycle.profile_home.resolve_profile_home``.
+    """
+    from dream_cycle.profile_home import InvalidProfileName, UnknownProfile, resolve_profile_home
+    try:
+        return resolve_profile_home(profile)
+    except InvalidProfileName:
         raise HTTPException(status_code=400, detail="invalid profile")
-    root = _profiles_root().resolve()
-    home = (root / name).resolve()
-    if home.parent != root or not home.is_dir():
-        raise HTTPException(status_code=404, detail=f"unknown profile {name}")
-    return home
-
-
-def _profiles_root() -> Path:
-    from hermes_constants import get_default_hermes_root
-    return Path(get_default_hermes_root()) / "profiles"
+    except UnknownProfile as exc:
+        raise HTTPException(status_code=404, detail=f"unknown profile {exc.name}")
 
 
 def _valid_profile_names() -> set:
-    root = _profiles_root()
-    if not root.is_dir():
-        return set()
-    return {p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")}
+    from dream_cycle.profile_home import listed_profile_names
+    return listed_profile_names()
 
 
 def _profile_name(home: Path) -> str:
-    if home.parent.name == "profiles":
-        return home.name
-    return "default"
+    from dream_cycle.profile_home import profile_name_of
+    return profile_name_of(home)
 
 
 def _installed(home: Path) -> bool:

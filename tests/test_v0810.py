@@ -506,7 +506,7 @@ def test_cli_exposes_backfill_but_the_chat_tools_do_not():
 def test_dashboard_script_renders_replace_and_trim_cards():
     js = (Path(__file__).resolve().parents[1] / "dashboard" / "dist" / "index.js").read_text()
     assert 'p.action === "replace"' in js and 'p.action === "trim"' in js and "oneiros-supersede" in js
-    assert "v0.8.10" in js.splitlines()[0]
+    assert "v0.8.11" in js.splitlines()[0]
 
 
 def test_pasted_page_is_not_mined_for_facts():
