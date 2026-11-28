@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Optional
 
 DEFAULT_PROFILE = "default"
+# Host aliases for the process's own profile. Never 404 these.
+_ACTIVE_ALIASES = frozenset({"", "current", "default"})
 # Keep the dashboard's existing name grammar; do not tighten to core's
 # lowercase-only PROFILE_ID_RE, which would reject already-allowed names.
 _SAFE_PROFILE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -61,33 +63,41 @@ def hermes_root() -> Path:
         return Path.home() / ".hermes"
 
 
+def _existing_dir(path: Path) -> Optional[Path]:
+    try:
+        resolved = Path(path).resolve()
+    except (OSError, RuntimeError):
+        return None
+    return resolved if resolved.is_dir() else None
+
+
 def resolve_profile_home(profile: Optional[str] = None) -> Path:
     """Resolve a profile name or the active home.
 
-    ``None`` / empty / ``current`` (the dashboard host's alias for the
-    process's own profile) — the active ``HERMES_HOME`` (``get_hermes_home()``).
-    ``default`` (any case) — the Hermes root, even when ``profiles/`` is
-    missing and even if a ``profiles/default`` directory happens to exist.
-    If that root is not a directory, fall back to the active home (a Docker
-    custom ``HERMES_HOME`` can be bound only as a context override, so
-    ``get_default_hermes_root()`` may point at a missing ``~/.hermes``).
-    Any other well-formed name — ``<root>/profiles/<name>`` when that
-    directory exists. Path traversal is rejected.
+    ``None`` / empty / ``current`` / ``default`` are aliases for the process's
+    own profile and never raise ``UnknownProfile``. ``default`` prefers the
+    Hermes root when that directory exists (even if ``profiles/`` is missing
+    and even if a coincidental ``profiles/default`` directory exists); otherwise
+    it uses the active ``HERMES_HOME`` (``get_hermes_home()``), which is what
+    a request with no query already uses. ``current`` and empty always use the
+    active home. Any other well-formed name — ``<root>/profiles/<name>`` when
+    that directory exists. Path traversal is rejected.
     """
     name = (profile or "").strip()
-    if not name or name.casefold() == "current":
-        return active_hermes_home()
+    alias = name.casefold()
+    if alias in _ACTIVE_ALIASES:
+        if alias == DEFAULT_PROFILE:
+            root = _existing_dir(hermes_root())
+            if root is not None:
+                return root
+        active = _existing_dir(active_hermes_home())
+        if active is not None:
+            return active
+        # Still do not 404: return the active path even if it is not a dir yet.
+        return Path(active_hermes_home())
     if not _SAFE_PROFILE.match(name):
         raise InvalidProfileName(name)
     root = hermes_root()
-    if name.casefold() == DEFAULT_PROFILE:
-        resolved = root.resolve()
-        if resolved.is_dir():
-            return resolved
-        active = active_hermes_home()
-        if Path(active).is_dir():
-            return Path(active).resolve()
-        raise UnknownProfile(DEFAULT_PROFILE)
     profiles = (root / "profiles").resolve()
     home = (root / "profiles" / name).resolve()
     if home.parent != profiles or not home.is_dir():

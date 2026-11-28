@@ -158,3 +158,15 @@ def test_default_falls_back_to_active_home_when_root_is_missing(tmp_path, monkey
         return missing_root
     hc.get_default_hermes_root = _root
     assert resolve_profile_home("default") == live.resolve()
+
+
+def test_aliases_never_raise_unknown_profile(tmp_path, monkeypatch):
+    """None/''/current/default must not 404 even when no home directory exists."""
+    missing = tmp_path / "no-such-home"
+    assert not missing.exists()
+    monkeypatch.setenv("HERMES_HOME", str(missing))
+    hc = _stub_constants(monkeypatch, missing)
+    hc.get_default_hermes_root = lambda **_: missing
+    for name in (None, "", "current", "CURRENT", "default", "DEFAULT"):
+        got = resolve_profile_home(name)
+        assert got == missing or got == missing.resolve()
