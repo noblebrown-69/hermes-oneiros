@@ -607,3 +607,66 @@ def test_deep_link_selects_profile_and_day(profile, monkeypatch):
     assert snoozed.json()["snoozed_until"]
     # Snooze did not write memory.
     assert (home / "memories" / "MEMORY.md").read_text().startswith("demo-svc")
+
+
+def _stock_default_home(tmp_path: Path) -> Path:
+    """Clean-room default profile: root config/state, plugin installed, no profiles/."""
+    home = tmp_path / "hermes"
+    (home / "memories").mkdir(parents=True)
+    (home / "plugins" / "dream-cycle").mkdir(parents=True)
+    (home / "plugin-data" / "dream-cycle").mkdir(parents=True)
+    (home / "config.yaml").write_text("model: {}\n")
+    (home / "state.db").write_bytes(b"")
+    (home / "plugins" / "dream-cycle" / "plugin.yaml").write_text(
+        "name: dream-cycle\nversion: 0.8.11\n"
+    )
+    (home / "memories" / "MEMORY.md").write_text("stock default memory\n")
+    (home / "plugin-data" / "dream-cycle" / "config.yaml").write_text("apply_enabled: true\n")
+    assert not (home / "profiles").exists()
+    return home
+
+
+def test_overview_loads_for_default_profile_without_profiles_dir(tmp_path, monkeypatch):
+    """Regression: /oneiros?profile=default must not 404 on a stock single-profile home."""
+    home = _stock_default_home(tmp_path)
+    _mod, client = _load_api(monkeypatch, home)
+    got = client.get("/api/plugins/dream-cycle/overview?profile=default")
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert body["ok"] is True
+    assert body["profile"] == "default"
+    assert body["installed"] is True
+    assert body["oneiros_target_profile"] is True
+    assert "status" in body
+    # Same resolver, other routes.
+    proposals = client.get("/api/plugins/dream-cycle/proposals?profile=default")
+    assert proposals.status_code == 200, proposals.text
+    assert proposals.json()["ok"] is True
+    health = client.get("/api/plugins/dream-cycle/health")
+    assert health.status_code == 200
+    assert health.json()["version"] == "0.8.11"
+
+
+def test_overview_named_profile_still_works_beside_default(tmp_path, monkeypatch):
+    home = _stock_default_home(tmp_path)
+    alpha = home / "profiles" / "alpha"
+    (alpha / "memories").mkdir(parents=True)
+    (alpha / "plugins" / "dream-cycle").mkdir(parents=True)
+    (alpha / "plugin-data" / "dream-cycle").mkdir(parents=True)
+    (alpha / "plugins" / "dream-cycle" / "plugin.yaml").write_text(
+        "name: dream-cycle\nversion: 0.8.11\n"
+    )
+    (alpha / "memories" / "MEMORY.md").write_text("alpha memory\n")
+    (alpha / "plugin-data" / "dream-cycle" / "config.yaml").write_text("apply_enabled: true\n")
+    # Active home stays the default root; deep-link selects alpha.
+    _mod, client = _load_api(monkeypatch, home)
+    default = client.get("/api/plugins/dream-cycle/overview?profile=default")
+    assert default.status_code == 200, default.text
+    assert default.json()["profile"] == "default"
+    named = client.get("/api/plugins/dream-cycle/overview?profile=alpha")
+    assert named.status_code == 200, named.text
+    assert named.json()["profile"] == "alpha"
+    assert named.json()["installed"] is True
+    missing = client.get("/api/plugins/dream-cycle/overview?profile=no-such")
+    assert missing.status_code == 404
+    assert "unknown profile no-such" in missing.json()["detail"]

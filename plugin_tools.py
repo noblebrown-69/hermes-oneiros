@@ -20,11 +20,8 @@ from dream_cycle import apply as dc_apply
 def _home() -> Path:
     """Active profile home. In the one-process gateway HERMES_HOME is a context-local
     override (hermes_constants), not os.environ — 2026-11-08 fix: chat tools read ~/.hermes."""
-    try:
-        from hermes_constants import get_hermes_home
-        return Path(get_hermes_home())
-    except Exception:
-        return Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+    from dream_cycle.profile_home import active_hermes_home
+    return active_hermes_home()
 
 
 def _cfg():

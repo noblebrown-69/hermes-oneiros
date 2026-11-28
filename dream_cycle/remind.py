@@ -69,10 +69,8 @@ def post_message_result(handle: Any) -> SendResult:
 
 
 def profile_name(home: Path) -> str:
-    home = Path(home)
-    if home.parent.name == "profiles":
-        return home.name
-    return "default"
+    from .profile_home import profile_name_of
+    return profile_name_of(home)
 
 
 def build_review_url(base: str, profile: str, day: Optional[str]) -> Optional[str]:

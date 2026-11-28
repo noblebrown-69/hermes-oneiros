@@ -1,6 +1,8 @@
 """YAML reads go through hermes_yaml, which Hermes ships. PyYAML does not."""
 from __future__ import annotations
 
+import pytest
+
 import sys
 import types
 from pathlib import Path
@@ -54,3 +56,41 @@ def test_char_limits_and_dashboard_version_use_hermes_yaml(tmp_path, monkeypatch
     assert plugin_api._version() == "9.9.9"
     assert any("memory_char_limit" in text for text in seen)
     assert any("version:" in text for text in seen)
+
+
+def test_yaml_load_does_not_import_private_yamlerror():
+    path = Path(__file__).resolve().parents[1] / "dream_cycle" / "yaml_load.py"
+    src = path.read_text(encoding="utf-8")
+    assert "from hermes_yaml import YAMLError" not in src
+    assert "hermes_yaml.YAMLError" not in src
+
+
+def test_yaml_load_wraps_parser_error_by_class_name(monkeypatch):
+    """A YAMLError-named exception is wrapped without importing the private symbol."""
+    import dream_cycle.yaml_load as yaml_load
+
+    class YAMLError(Exception):
+        pass
+
+    def boom(_text):
+        raise YAMLError("bad indent")
+
+    mod = types.ModuleType("hermes_yaml")
+    mod.safe_load = boom
+    monkeypatch.setitem(sys.modules, "hermes_yaml", mod)
+    with pytest.raises(yaml_load.YamlReadError) as exc:
+        yaml_load.safe_load("x: [")
+    assert str(exc.value) == "YAMLError"
+
+
+def test_yaml_load_does_not_swallow_other_errors(monkeypatch):
+    import dream_cycle.yaml_load as yaml_load
+
+    def boom(_text):
+        raise RuntimeError("disk")
+
+    mod = types.ModuleType("hermes_yaml")
+    mod.safe_load = boom
+    monkeypatch.setitem(sys.modules, "hermes_yaml", mod)
+    with pytest.raises(RuntimeError, match="disk"):
+        yaml_load.safe_load("a: 1")

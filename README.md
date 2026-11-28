@@ -20,11 +20,11 @@ It never rewrites memory. It never calls a model. It's a deterministic regex
 pass with a lock, a kill switch, and a dated paper trail.
 
 This repository is the Oneiros Dream Cycle plugin only (catalog name `oneiros`,
-plugin id `dream-cycle`, version 0.8.10). Distinct from the community plugin
+plugin id `dream-cycle`, version 0.8.11). Distinct from the community plugin
 `hermes-dreaming`.
 
 The official catalog entry is `plugin-catalog/oneiros.yaml` in
-NousResearch/hermes-agent (name `oneiros`, version 0.8.10).
+NousResearch/hermes-agent (name `oneiros`, version 0.8.11).
 `catalog/dream-cycle.yaml` in this repo is a stale draft, not that entry.
 
 ## Before / after
@@ -270,6 +270,17 @@ the plugin gets a generic install message.
 `scripts/scrub-check.sh` checks generic secret and home-path patterns only.
 Extra name patterns belong in gitignored `scripts/scrub-local.txt` (one
 extended regex per line). The published script does not list them.
+
+### Default profile and public YAML (v0.8.11)
+
+The dashboard tab used to 404 with "unknown profile default" on a stock
+single-profile Hermes install (no `profiles/` directory). `default` is the
+Hermes root itself, matching core (`resolve_profile_env` /
+`profile_name_for_home`). Named profiles under `profiles/<name>` are unchanged.
+Profile path resolution lives in one helper (`dream_cycle.profile_home`).
+
+`dream_cycle/yaml_load.py` still reads YAML through `hermes_yaml.safe_load`
+(public API) but no longer imports private `hermes_yaml.YAMLError`.
 
 ### Long chats, supersede, backfill, trims (v0.8.10)
 
