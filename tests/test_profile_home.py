@@ -133,3 +133,28 @@ def test_fallback_without_hermes_constants(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "hermes_constants", types.ModuleType("hermes_constants"))
     # Import of get_default_hermes_root will fail; env fallback must still work.
     assert resolve_profile_home("default") == home.resolve()
+
+
+def test_current_alias_uses_active_home(tmp_path, monkeypatch):
+    root = tmp_path / "hermes"
+    alpha = root / "profiles" / "alpha"
+    alpha.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(alpha))
+    _stub_constants(monkeypatch, root, active=alpha)
+    assert resolve_profile_home("current") == alpha
+    assert resolve_profile_home("CURRENT") == alpha
+
+
+def test_default_falls_back_to_active_home_when_root_is_missing(tmp_path, monkeypatch):
+    """Docker/custom HERMES_HOME can be a context override; the platform root may not exist."""
+    live = tmp_path / "opt-data"
+    live.mkdir()
+    (live / "config.yaml").write_text("model: {}\n")
+    missing_root = tmp_path / "does-not-exist"
+    assert not missing_root.exists()
+    monkeypatch.setenv("HERMES_HOME", str(live))
+    hc = _stub_constants(monkeypatch, live)
+    def _root(*, home=None):
+        return missing_root
+    hc.get_default_hermes_root = _root
+    assert resolve_profile_home("default") == live.resolve()

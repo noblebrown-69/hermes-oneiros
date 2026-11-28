@@ -670,3 +670,15 @@ def test_overview_named_profile_still_works_beside_default(tmp_path, monkeypatch
     missing = client.get("/api/plugins/dream-cycle/overview?profile=no-such")
     assert missing.status_code == 404
     assert "unknown profile no-such" in missing.json()["detail"]
+
+
+def test_overview_loads_for_current_profile_alias(tmp_path, monkeypatch):
+    home = _stock_default_home(tmp_path)
+    _mod, client = _load_api(monkeypatch, home)
+    got = client.get("/api/plugins/dream-cycle/overview?profile=current")
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert body["ok"] is True
+    assert body["profile"] == "default"
+    assert body["installed"] is True
+    assert body["version"] == "0.8.11"

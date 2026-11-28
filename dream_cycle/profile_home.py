@@ -64,23 +64,30 @@ def hermes_root() -> Path:
 def resolve_profile_home(profile: Optional[str] = None) -> Path:
     """Resolve a profile name or the active home.
 
-    ``None`` / empty — the active ``HERMES_HOME`` (``get_hermes_home()``).
+    ``None`` / empty / ``current`` (the dashboard host's alias for the
+    process's own profile) — the active ``HERMES_HOME`` (``get_hermes_home()``).
     ``default`` (any case) — the Hermes root, even when ``profiles/`` is
     missing and even if a ``profiles/default`` directory happens to exist.
+    If that root is not a directory, fall back to the active home (a Docker
+    custom ``HERMES_HOME`` can be bound only as a context override, so
+    ``get_default_hermes_root()`` may point at a missing ``~/.hermes``).
     Any other well-formed name — ``<root>/profiles/<name>`` when that
     directory exists. Path traversal is rejected.
     """
     name = (profile or "").strip()
-    if not name:
+    if not name or name.casefold() == "current":
         return active_hermes_home()
     if not _SAFE_PROFILE.match(name):
         raise InvalidProfileName(name)
     root = hermes_root()
     if name.casefold() == DEFAULT_PROFILE:
         resolved = root.resolve()
-        if not resolved.is_dir():
-            raise UnknownProfile(DEFAULT_PROFILE)
-        return resolved
+        if resolved.is_dir():
+            return resolved
+        active = active_hermes_home()
+        if Path(active).is_dir():
+            return Path(active).resolve()
+        raise UnknownProfile(DEFAULT_PROFILE)
     profiles = (root / "profiles").resolve()
     home = (root / "profiles" / name).resolve()
     if home.parent != profiles or not home.is_dir():
