@@ -2,23 +2,17 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
-_PLUGIN_DIR = Path(__file__).resolve().parent
+# Package-relative imports only. Hermes loads this folder as a namespaced
+# package; the plugin never edits sys.path, so nothing in it can shadow a
+# Hermes or stdlib module.
+from .dream_cycle import plugin_schemas as schemas
+from .dream_cycle.plugin_tools import (tool_dream_cycle_propose, tool_dream_cycle_status, tool_dream_cycle_apply,
+                                       tool_dream_cycle_rollback, tool_dream_cycle_receipts,
+                                       tool_dream_cycle_review_status, tool_dream_cycle_snooze, _cfg, _home)
 
-if __package__:
-    from . import plugin_schemas as schemas
-    from .plugin_tools import (tool_dream_cycle_propose, tool_dream_cycle_status, tool_dream_cycle_apply,
-                               tool_dream_cycle_rollback, tool_dream_cycle_receipts,
-                               tool_dream_cycle_review_status, tool_dream_cycle_snooze, _cfg, _home)
-else:
-    if str(_PLUGIN_DIR) not in sys.path:
-        sys.path.insert(0, str(_PLUGIN_DIR))
-    import plugin_schemas as schemas  # type: ignore
-    from plugin_tools import (tool_dream_cycle_propose, tool_dream_cycle_status, tool_dream_cycle_apply,  # type: ignore
-                              tool_dream_cycle_rollback, tool_dream_cycle_receipts,
-                              tool_dream_cycle_review_status, tool_dream_cycle_snooze, _cfg, _home)
+_PLUGIN_DIR = Path(__file__).resolve().parent
 
 
 def handle_slash(args: str = "") -> str:
@@ -79,7 +73,7 @@ def _setup_cli(parser) -> None:
 def _cli_backfill(args) -> None:
     import time
     from datetime import date as _date
-    from dream_cycle.backfill import STOP, run_backfill, status_report
+    from .dream_cycle.backfill import STOP, run_backfill, status_report
     home = _home()
     if getattr(args, "status", False):
         print(json.dumps(status_report(home), indent=2))
@@ -133,7 +127,7 @@ def _cli_handler(args) -> None:
     elif cmd == "snooze":
         print(tool_dream_cycle_snooze())
     elif cmd == "remind":
-        from dream_cycle.remind import emit_for_scheduler
+        from .dream_cycle.remind import emit_for_scheduler
         text = emit_for_scheduler(_home(), _cfg())
         if text:
             print(text)
@@ -186,9 +180,9 @@ def _make_pre_llm_call():
 
     def pre_llm_call(**kwargs):
         try:
-            from dream_cycle.config import load_config
-            from dream_cycle.paths import data_root
-            from dream_cycle.remind import turn_reminder_context
+            from .dream_cycle.config import load_config
+            from .dream_cycle.paths import data_root
+            from .dream_cycle.remind import turn_reminder_context
             home = _home()
             cfg_path = data_root(home) / "config.yaml"
             cfg = load_config(cfg_path if cfg_path.is_file() else None)
@@ -207,7 +201,7 @@ def _make_on_session_open():
     def on_session_open(session_id: str = "", platform: str = "", reason: str = "", **kwargs):
         # Never raise into the host. Keep well under the ~5s turn-wait budget.
         try:
-            from dream_cycle.session_warm import warm_session_caches
+            from .dream_cycle.session_warm import warm_session_caches
             warm_session_caches(
                 session_id=session_id or "",
                 platform=platform or "",

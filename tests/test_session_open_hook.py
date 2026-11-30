@@ -1,11 +1,28 @@
 """on_session_open warm-cache hook — always registered, never raises."""
 from __future__ import annotations
 
+import importlib.util
 import json
+import sys
 from pathlib import Path
 
-import plugin_tools  # noqa: F401 — ensure package path
-import __init__ as plugin  # type: ignore
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_plugin_package():
+    """Load the plugin folder as a package, the way Hermes does (relative imports only)."""
+    name = "dc_plugin_session_open"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(
+        name, ROOT / "__init__.py", submodule_search_locations=[str(ROOT)])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+plugin = _load_plugin_package()
 from dream_cycle.session_warm import warm_session_caches
 
 

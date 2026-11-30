@@ -65,3 +65,4 @@ class FakeCtx:
 
     def register_hook(self, name, fn):
         self.hooks[name] = fn
+

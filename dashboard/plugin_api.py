@@ -7,41 +7,87 @@ Writes go through review.jsonl / apply / rollback with the same guards as the CL
 from __future__ import annotations
 
 import getpass
+import hashlib
+import importlib
+import importlib.util
 import json
 import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[1]
-if str(_PLUGIN_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from dream_cycle.build_info import BUILD  # noqa: E402
-from dream_cycle.apply import (  # noqa: E402
-    apply_accepted, apply_accepted_all_nights, apply_proposal, list_receipts, rollback,
-)
-from dream_cycle.config import load_config  # noqa: E402
-from dream_cycle.paths import data_root, is_disabled  # noqa: E402
-from dream_cycle.remind import review_snapshot, snooze as snooze_reminders  # noqa: E402
-from dream_cycle.review import (  # noqa: E402
-    append_review,
-    accept_pending,
-    carry_prior_decisions,
-    effective_across,
-    effective_decisions,
-    latest_decisions,
-    latest_decisions_across,
-    proposal_id as make_proposal_id,
-    read_reviews,
-    revert_batch,
-    undecided,
-)
-from dream_cycle.status import status as dc_status  # noqa: E402
+
+def _load_library() -> ModuleType:
+    """Import this install's ``dream_cycle`` package by path, under a private name.
+
+    The dashboard imports this file on its own, outside the plugin package, so a
+    relative import is not available. Putting the plugin folder on ``sys.path``
+    would let its files shadow Hermes' own top-level modules for the rest of the
+    process, so the package is loaded from its path instead, under a name unique
+    to this install (two profiles' installs never share module state).
+    """
+    pkg_dir = Path(__file__).resolve().parents[1] / "dream_cycle"
+    name = "_dream_cycle_" + hashlib.sha1(str(pkg_dir).encode()).hexdigest()[:12]
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(
+        name, pkg_dir / "__init__.py", submodule_search_locations=[str(pkg_dir)])
+    if spec is None or spec.loader is None:  # pragma: no cover - broken install
+        raise ImportError(f"cannot load {pkg_dir}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+_lib = _load_library()
+
+
+def _lib_mod(sub: str) -> ModuleType:
+    return importlib.import_module("." + sub, _lib.__name__)
+
+
+def _lib_attr(name: str) -> Any:
+    try:
+        return getattr(_lib, name)
+    except AttributeError:
+        return _lib_mod(name)
+
+
+BUILD = _lib_mod("build_info").BUILD
+apply_accepted = _lib_mod("apply").apply_accepted
+apply_accepted_all_nights = _lib_mod("apply").apply_accepted_all_nights
+apply_proposal = _lib_mod("apply").apply_proposal
+list_receipts = _lib_mod("apply").list_receipts
+rollback = _lib_mod("apply").rollback
+load_config = _lib_mod("config").load_config
+data_root = _lib_mod("paths").data_root
+is_disabled = _lib_mod("paths").is_disabled
+review_snapshot = _lib_mod("remind").review_snapshot
+snooze_reminders = _lib_mod("remind").snooze
+append_review = _lib_mod("review").append_review
+accept_pending = _lib_mod("review").accept_pending
+carry_prior_decisions = _lib_mod("review").carry_prior_decisions
+effective_across = _lib_mod("review").effective_across
+effective_decisions = _lib_mod("review").effective_decisions
+latest_decisions = _lib_mod("review").latest_decisions
+latest_decisions_across = _lib_mod("review").latest_decisions_across
+make_proposal_id = _lib_mod("review").proposal_id
+read_reviews = _lib_mod("review").read_reviews
+revert_batch = _lib_mod("review").revert_batch
+undecided = _lib_mod("review").undecided
+dc_status = _lib_mod("status").status
 
 BUILD_HEADER = "X-Oneiros-Build"
 
@@ -81,12 +127,10 @@ def _home(profile: Optional[str] = None) -> Path:
     ``default`` is the Hermes root, not ``profiles/default``. See
     ``dream_cycle.profile_home.resolve_profile_home``.
     """
-    from dream_cycle.profile_home import (
-        InvalidProfileName,
-        UnknownProfile,
-        active_hermes_home,
-        resolve_profile_home,
-    )
+    InvalidProfileName = _lib_mod("profile_home").InvalidProfileName
+    UnknownProfile = _lib_mod("profile_home").UnknownProfile
+    active_hermes_home = _lib_mod("profile_home").active_hermes_home
+    resolve_profile_home = _lib_mod("profile_home").resolve_profile_home
     try:
         return resolve_profile_home(profile)
     except InvalidProfileName:
@@ -100,12 +144,12 @@ def _home(profile: Optional[str] = None) -> Path:
 
 
 def _valid_profile_names() -> set:
-    from dream_cycle.profile_home import listed_profile_names
+    listed_profile_names = _lib_mod("profile_home").listed_profile_names
     return listed_profile_names()
 
 
 def _profile_name(home: Path) -> str:
-    from dream_cycle.profile_home import profile_name_of
+    profile_name_of = _lib_mod("profile_home").profile_name_of
     return profile_name_of(home)
 
 
@@ -128,7 +172,7 @@ def _actor(user: Optional[str] = None) -> str:
 
 def _version() -> str:
     try:
-        from dream_cycle.yaml_load import safe_load
+        safe_load = _lib_mod("yaml_load").safe_load
         data = safe_load((_PLUGIN_ROOT / "plugin.yaml").read_text()) or {}
         return str(data.get("version") or "0.5.0")
     except Exception:

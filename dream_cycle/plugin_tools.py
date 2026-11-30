@@ -2,25 +2,20 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from datetime import date
 from pathlib import Path
 
-_PLUGIN_DIR = Path(__file__).resolve().parent
-if str(_PLUGIN_DIR) not in sys.path:
-    sys.path.insert(0, str(_PLUGIN_DIR))
-
-from dream_cycle.config import load_config
-from dream_cycle.errors import DreamCycleError
-from dream_cycle.propose import propose
-from dream_cycle.status import status as dc_status
-from dream_cycle import apply as dc_apply
+from .config import load_config
+from .errors import DreamCycleError
+from .propose import propose
+from .status import status as dc_status
+from . import apply as dc_apply
 
 
 def _home() -> Path:
     """Active profile home. In the one-process gateway HERMES_HOME is a context-local
     override (hermes_constants), not os.environ — 2026-11-08 fix: chat tools read ~/.hermes."""
-    from dream_cycle.profile_home import active_hermes_home
+    from .profile_home import active_hermes_home
     return active_hermes_home()
 
 
@@ -53,7 +48,7 @@ def tool_dream_cycle_propose(date: str | None = None, date_str: str | None = Non
 
 def tool_dream_cycle_review_status(**_):
     from datetime import datetime
-    from dream_cycle.remind import review_snapshot
+    from .remind import review_snapshot
     try:
         snap = review_snapshot(_home(), _cfg(), datetime.now().astimezone())
     except Exception as e:
@@ -63,7 +58,7 @@ def tool_dream_cycle_review_status(**_):
 
 def tool_dream_cycle_snooze(**_):
     from datetime import datetime
-    from dream_cycle.remind import snooze
+    from .remind import snooze
     try:
         snap = snooze(_home(), _cfg(), datetime.now().astimezone())
     except Exception as e:
