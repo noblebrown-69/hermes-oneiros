@@ -542,3 +542,37 @@ def test_sigterm_flag_saves_progress_stages_and_stops(home):
     assert r["status"] == "paused" and "terminated" in r["paused_because"] and r["chunks"] == 1
     assert r["stage"]["staged"] and r["stage"]["append"] == 1  # what was read is staged, not lost
     assert load_state(home)["pos"]["ts"] == _ts(2026, 10, 1)
+
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:8080", "http://localhost:8080/v1", "http://127.0.0.2:9000", "http://[::1]:8080",
+    "http://LOCALHOST:8080",
+])
+def test_llama_url_accepts_loopback_hosts(url):
+    from dream_cycle.config import _is_loopback_http_url
+    assert _is_loopback_http_url(url)
+
+
+@pytest.mark.parametrize("url", [
+    "http://localhost.evil.example:8080", "http://127.0.0.1.evil.example", "http://localhostx:8080",
+    "http://user@localhost:8080", "https://localhost:8080", "http://example.com", "http://10.0.0.5:8080",
+    "http://localhost:99999", "localhost:8080",
+])
+def test_llama_url_rejects_lookalike_hosts(url):
+    from dream_cycle.config import _is_loopback_http_url
+    assert not _is_loopback_http_url(url)
+
+
+@pytest.mark.parametrize("url", ["http://localhost.evil.example:8080", "http://127.0.0.1.evil.example",
+                                 "http://localhostx:8080", "http://user@localhost:8080"])
+def test_backfill_llama_url_lookalike_hosts_are_refused(url):
+    cfg = default_config()
+    cfg["backfill"] = {**cfg["backfill"], "llama_url": url}
+    with pytest.raises(ConfigError):
+        validate_config(cfg)
+
+
+def test_backfill_llama_url_loopback_is_kept():
+    cfg = default_config()
+    cfg["backfill"] = {**cfg["backfill"], "llama_url": "http://localhost:8080/v1"}
+    assert validate_config(cfg)["backfill"]["llama_url"] == "http://localhost:8080/v1"

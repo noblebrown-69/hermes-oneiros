@@ -27,5 +27,5 @@ def test_context_override_home(tmp_path, monkeypatch):
     fake = types.ModuleType("hermes_constants"); fake.get_hermes_home = lambda: tmp_path
     monkeypatch.setitem(sys.modules, "hermes_constants", fake)
     m = _load()
-    import plugin_tools
+    from dream_cycle import plugin_tools
     assert plugin_tools._home() == tmp_path

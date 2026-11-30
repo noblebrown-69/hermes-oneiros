@@ -13,6 +13,8 @@ not a delivery receipt.
 """
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -31,13 +33,22 @@ def _plugin_root() -> Path:
     raise SystemExit(0)
 
 
+def _load_library(pkg_dir: Path):
+    """Load the plugin's dream_cycle package by path under a private name (no sys.path edits)."""
+    name = "_oneiros_dream_cycle_reminder"
+    spec = importlib.util.spec_from_file_location(
+        name, pkg_dir / "__init__.py", submodule_search_locations=[str(pkg_dir)])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def main() -> int:
-    root = _plugin_root()
-    if str(root) not in sys.path:
-        sys.path.insert(0, str(root))
-    from dream_cycle.config import load_config
-    from dream_cycle.paths import data_root
-    from dream_cycle.remind import emit_for_scheduler
+    lib = _load_library(_plugin_root() / "dream_cycle")
+    load_config = importlib.import_module(".config", lib.__name__).load_config
+    data_root = importlib.import_module(".paths", lib.__name__).data_root
+    emit_for_scheduler = importlib.import_module(".remind", lib.__name__).emit_for_scheduler
 
     home = Path(os.environ["HERMES_HOME"]) if os.environ.get("HERMES_HOME") else Path.cwd()
     cfg_path = data_root(home) / "config.yaml"

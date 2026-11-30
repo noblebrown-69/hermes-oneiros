@@ -49,13 +49,13 @@ def test_slash_unknown(home):
 
 
 def test_tool_bad_date(home):
-    from plugin_tools import tool_dream_cycle_propose
+    from dream_cycle.plugin_tools import tool_dream_cycle_propose
     out = json.loads(tool_dream_cycle_propose(date="tomorrow"))
     assert out["ok"] is False and "YYYY-MM-DD" in out["error"]
 
 
 def test_tool_bad_config_is_friendly(home):
-    from plugin_tools import tool_dream_cycle_status
+    from dream_cycle.plugin_tools import tool_dream_cycle_status
     d = home / "plugin-data/dream-cycle"; d.mkdir(parents=True)
     (d / "config.yaml").write_text("labels: [{name: x, pattern: '('}]\n")
     out = json.loads(tool_dream_cycle_status())
@@ -63,7 +63,7 @@ def test_tool_bad_config_is_friendly(home):
 
 
 def test_tool_propose_ok(home):
-    from plugin_tools import tool_dream_cycle_propose
+    from dream_cycle.plugin_tools import tool_dream_cycle_propose
     write_mem(home, "a :1111\nb :2222\n")
     out = json.loads(tool_dream_cycle_propose())
     assert out["ok"] and out["model_used"] is False and out["session_status"] == "disabled"

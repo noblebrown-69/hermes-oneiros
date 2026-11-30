@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import copy
+import ipaddress
 import re
 from pathlib import Path
 from typing import Any, Dict
+from urllib.parse import urlsplit
 
 from .errors import ConfigError
 
@@ -183,6 +185,28 @@ def validate_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
 _PROFILE_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
+
+def _is_loopback_http_url(url: str) -> bool:
+    """True only for http://localhost, 127.0.0.0/8 or [::1], judged by the parsed hostname.
+
+    A prefix check also accepted hosts such as ``localhost.example.com`` or
+    ``127.0.0.1.example.com`` and URLs carrying ``user@`` credentials.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # raises ValueError on a malformed port
+    except ValueError:
+        return False
+    if parts.scheme != "http" or not host or parts.username is not None or parts.password is not None:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
 def _validate_profile_allowlist(raw: Any) -> list:
     """Empty list: any profile with the plugin installed is allowed."""
     if raw is None:
@@ -232,7 +256,7 @@ def _validate_backfill(raw: Any) -> Dict[str, Any]:
         except re.error as e:
             raise ConfigError(f"backfill.busy_process_patterns: bad regex {x!r}: {e}") from None
     url = str(bf.get("llama_url") or "").strip()
-    if url and not url.startswith(("http://127.0.0.1", "http://localhost")):
+    if url and not _is_loopback_http_url(url):
         raise ConfigError("backfill.llama_url must be a loopback http URL")
     bf["llama_url"] = url
     return bf
@@ -278,7 +302,6 @@ def _validate_review_reminder(raw: Any) -> Dict[str, Any]:
 
 
 def _validate_dashboard_base(url: str) -> None:
-    from urllib.parse import urlsplit
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ConfigError("review_reminder.dashboard_base_url must be an http(s) origin")
