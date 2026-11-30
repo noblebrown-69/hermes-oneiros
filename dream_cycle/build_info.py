@@ -9,5 +9,5 @@ every request. The dashboard page compares its own build with this one.
 from __future__ import annotations
 
 BUILD_VERSION = "0.8.11"
-BUILD_SHA = "0a8acec"
+BUILD_SHA = "1a5db0e"
 BUILD = f"{BUILD_VERSION}+{BUILD_SHA}"
